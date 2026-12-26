@@ -2,6 +2,11 @@
 
 enum { SAMPLE = 32 }; /* Pictures before output comes closer to a game that draws more often again. */
 
+double saturn_motion_display_rate(double refresh_rate)
+{
+    return refresh_rate >= 24 && refresh_rate <= 1000 ? refresh_rate : 120;
+}
+
 void saturn_motion_reset(SaturnMotionPace *pace)
 {
     *pace = (SaturnMotionPace){.field = pace->field, .span = 1, .steady = 1};

@@ -28,4 +28,9 @@ void saturn_motion_reset(SaturnMotionPace *pace);
 int saturn_motion_next(SaturnMotionPace *pace, bool moved, bool touched);
 SaturnMotionSpan saturn_motion_span(const SaturnMotionPace *pace);
 
+/* In place of a number of pictures a second: as many as the display shows. */
+enum { SATURN_DISPLAY_REFRESH = 1 };
+/* How many pictures a second to show on a display with this refresh rate, of which 0 or nonsense means that it is not known. */
+double saturn_motion_display_rate(double refresh_rate);
+
 #endif

@@ -42,6 +42,7 @@
 #ifdef SATURNLLR_TITLE_WIDE_HUD
 const SaturnWideHudLayout *SATURNLLR_TITLE_WIDE_HUD(const SaturnMachine *machine);
 #endif
+#include "motion_pace.h"
 #ifdef SATURNLLR_DESKTOP
 #include "desktop.h"
 #ifndef SATURNLLR_TITLE_NAME
@@ -554,7 +555,7 @@ int SATURNLLR_RUNNER_ENTRY(int argc, char **argv)
               " [--audio <new-wav-file>] [--video-status] [--sound-status]"
               " [--fit-to-screen] [--fit-viewport <width> <height>] [--fit-size <width> <height>]"
               " [--window-scale <1-8>] [--fullscreen <0-2>] [--volume <0-100>] [--host-clock]"
-              " [--supersampling <1|2|4|8|16>] [--interpolation-fps <61-360>]"
+              " [--supersampling <1|2|4|8|16>] [--interpolation-fps <display|61-360>]"
               " [--internal-resolution <1-8|display>] [--hard-scaling] [--output-size <width> <height>]"
               " [--hidden-window (with --frames)] [--perf-port <port>] [--start-paused]\n", stderr);
         return 2;
@@ -679,7 +680,9 @@ int SATURNLLR_RUNNER_ENTRY(int argc, char **argv)
             }
         }
         else if (strcmp(argv[i], "--interpolation-fps") == 0 && i + 1 < argc) {
-            if (!parse_display_number(argv[++i], 61, 360, &interpolation_fps))
+            if (strcmp(argv[++i], "display") == 0)
+                interpolation_fps = SATURN_DISPLAY_REFRESH;
+            else if (!parse_display_number(argv[i], 61, 360, &interpolation_fps))
                 return 2;
         }
         else if (strcmp(argv[i], "--fullscreen") == 0 && i + 1 < argc) {
@@ -1458,8 +1461,8 @@ review_finished:
         if (interpolation_fps) {
             uint64_t frames, generated, pictures;
             saturn_gpu_video_motion_counts(gpu, &frames, &generated, &pictures);
-            printf("desktop video target_fps=%u presented=%" PRIu64 " interpolated=%" PRIu64 " pictures=%" PRIu64 "\n",
-                   interpolation_fps, frames, generated, pictures);
+            printf("desktop video target_fps=%.6g presented=%" PRIu64 " interpolated=%" PRIu64 " pictures=%" PRIu64 "\n",
+                   saturn_desktop_interpolation_rate(desktop), frames, generated, pictures);
         }
 #endif
     }

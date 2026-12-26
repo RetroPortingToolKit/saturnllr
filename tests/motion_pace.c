@@ -33,6 +33,14 @@ static int even(unsigned every)
 
 int main(void)
 {
+    /* A display's own rate is kept exactly, and an unknown one becomes 120. */
+    static const double rates[] = {24, 50, 59.94, 60, 143.856, 144, 360, 500};
+    for (unsigned i = 0; i < sizeof(rates) / sizeof(*rates); ++i)
+        CHECK(saturn_motion_display_rate(rates[i]) == rates[i]);
+    CHECK(saturn_motion_display_rate(0) == 120 && saturn_motion_display_rate(-60) == 120);
+    CHECK(saturn_motion_display_rate(1) == 120 && saturn_motion_display_rate(1e9) == 120);
+    CHECK(saturn_motion_display_rate(NAN) == 120);
+
     for (unsigned every = 1; every <= SATURN_MOTION_LONGEST; ++every)
         if (even(every))
             return 1;

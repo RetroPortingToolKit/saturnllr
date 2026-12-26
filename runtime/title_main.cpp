@@ -28,7 +28,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr int refresh_rates[] = {90, 120, 144, 165, 180, 240, 360};
+constexpr int refresh_rates[] = {0, 90, 120, 144, 165, 180, 240, 360}; // Zero follows the display.
 constexpr int sample_counts[] = {2, 4, 8, 16};
 constexpr int aspect_choices[] = {0,10,16,21,32}; // To nine, except that 10 is 16:10.
 constexpr int resolution_choices[] = {0,1,2,3,4,5,6,7,8}; // Times the console's. Zero follows the display.
@@ -45,7 +45,7 @@ struct Preferences {
     bool high_resolution = true;
     bool smooth_scaling = false;
     int resolution = 2;
-    int target_fps = 120;
+    int target_fps = 0;
     int samples = 2;
     int scale = 3;
     int fullscreen = 0;
@@ -100,7 +100,7 @@ Preferences read_preferences(const std::string &path)
         else input.ignore(4096, '\n');
     }
     if (std::find(std::begin(refresh_rates), std::end(refresh_rates), prefs.target_fps) == std::end(refresh_rates))
-        prefs.target_fps = 120;
+        prefs.target_fps = 0;
     if (std::find(std::begin(sample_counts), std::end(sample_counts), prefs.samples) == std::end(sample_counts))
         prefs.samples = 2;
     if (std::find(std::begin(aspect_choices),std::end(aspect_choices),prefs.wide_aspect)==std::end(aspect_choices))
@@ -161,7 +161,7 @@ constexpr ModChoice aspect_option{"aspect", "Picture shape", "", &Preferences::w
                                   aspect_choices,std::size(aspect_choices)};
 
 #ifdef SATURNLLR_GPU_VIDEO
-constexpr ModChoice fps_option{"rate", "Target frame rate", " FPS", &Preferences::target_fps, 120,
+constexpr ModChoice fps_option{"rate", "Target frame rate", " FPS", &Preferences::target_fps, 0,
                                refresh_rates, std::size(refresh_rates)};
 constexpr ModChoice resolution_option{"scale", "Resolution scale", "x", &Preferences::resolution, 2,
                                       resolution_choices, std::size(resolution_choices)};
@@ -185,7 +185,7 @@ constexpr LauncherMod launcher_mods[] = {
      "Draw the game at a higher resolution than the console, for sharper 3D and smoother edges. Higher scales use more GPU time.",
      &Preferences::high_resolution, &resolution_option},
     {"frame-interpolation", "interpolation", "Frame Interpolation", "Frame Interpolation", "Presentation",
-     "Generate motion-interpolated frames between Saturn fields. Adds up to one field of display latency.",
+     "Smoother motion: shows pictures in between the ones the game draws, as many a second as your display does unless you choose a rate. The picture runs behind by up to one drawn picture.",
      &Preferences::interpolation, &fps_option},
     {"supersampling", "supersampling", "Supersampling", "Supersampling", "Presentation",
      "Render multiple samples per pixel and average them to smooth edges. Higher settings use more GPU time.",
@@ -273,6 +273,8 @@ int mod_choice(void *, const char *package, const char *feature, const char *id,
 #ifdef SATURNLLR_GPU_VIDEO
     if (mod->option == &resolution_option && !value)
         std::snprintf(out->label, sizeof(out->label), "Match display");
+    if (mod->option == &fps_option && !value)
+        std::snprintf(out->label, sizeof(out->label), "Display refresh");
 #endif
     return 1;
 }
@@ -451,7 +453,7 @@ int play_game(const char *exe, const Preferences &prefs, const std::string &batt
     }
     if (prefs.interpolation) {
         arguments.emplace_back("--interpolation-fps");
-        arguments.emplace_back(std::to_string(prefs.target_fps));
+        arguments.emplace_back(prefs.target_fps ? std::to_string(prefs.target_fps) : "display");
     }
 #endif
     if (prefs.diagnostics) {

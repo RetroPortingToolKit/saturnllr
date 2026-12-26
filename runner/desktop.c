@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include "motion_pace.h"
 #include "saturnllr/perf.h"
 #include "video.h"
 #include "recomp_input.h"
@@ -34,7 +35,8 @@ struct SaturnDesktop {
 #ifdef SATURNLLR_GPU_VIDEO
     SaturnGpuVideo *gpu;
     bool offscreen;
-    unsigned interpolation_fps;
+    bool display_refresh;
+    double interpolation_rate; /* Pictures a second. Zero is off. */
     RetroPresentationClock display;
 #else
     SDL_Renderer *renderer;
@@ -236,6 +238,25 @@ static bool open_audio(SaturnDesktop *desktop, unsigned volume)
            SDL_ResumeAudioStreamDevice(desktop->audio);
 }
 
+#ifdef SATURNLLR_GPU_VIDEO
+/* The window can move to another display, and a display can change its mode. */
+static void follow_display(SaturnDesktop *desktop)
+{
+    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(desktop->window));
+    desktop->interpolation_rate = saturn_motion_display_rate(mode ? mode->refresh_rate : 0);
+}
+#endif
+
+double saturn_desktop_interpolation_rate(const SaturnDesktop *desktop)
+{
+#ifdef SATURNLLR_GPU_VIDEO
+    return desktop->interpolation_rate;
+#else
+    (void)desktop;
+    return 0;
+#endif
+}
+
 SaturnDesktop *saturn_desktop_open(const char *title, bool fit, bool hard_scaling, unsigned scale,
                                    unsigned fullscreen, unsigned volume, const SaturnDesktopInput input[2],
                                    SaturnGpuVideo *gpu, bool hidden, unsigned interpolation_fps)
@@ -262,7 +283,8 @@ SaturnDesktop *saturn_desktop_open(const char *title, bool fit, bool hard_scalin
 #ifdef SATURNLLR_GPU_VIDEO
     desktop->gpu = gpu;
     desktop->offscreen = hidden;
-    desktop->interpolation_fps = interpolation_fps;
+    desktop->display_refresh = interpolation_fps == SATURN_DISPLAY_REFRESH;
+    desktop->interpolation_rate = interpolation_fps;
     if (desktop->initialized &&
         (desktop->window = SDL_CreateWindow(title, width, height, window_flags)) &&
         (hidden || saturn_gpu_video_attach(gpu, desktop->window)) &&
@@ -275,6 +297,9 @@ SaturnDesktop *saturn_desktop_open(const char *title, bool fit, bool hard_scalin
 #endif
         set_fullscreen(desktop->window, fullscreen, width, height) && open_audio(desktop, volume)) {
         if (desktop->assigned_input) refresh_assigned_gamepads(desktop);
+#ifdef SATURNLLR_GPU_VIDEO
+        if (desktop->display_refresh) follow_display(desktop);
+#endif
         return desktop;
     }
     fprintf(stderr, "Could not open the Saturn window or audio device: %s\n", SDL_GetError());
@@ -389,6 +414,11 @@ bool saturn_desktop_poll(SaturnDesktop *desktop, uint16_t buttons[2], bool conne
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
             (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE))
             return false;
+#ifdef SATURNLLR_GPU_VIDEO
+        if (desktop->display_refresh && (event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
+                                         event.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED))
+            follow_display(desktop);
+#endif
         update_gamepads(desktop, &event);
     }
     const bool focused = (SDL_GetWindowFlags(desktop->window) & SDL_WINDOW_INPUT_FOCUS) != 0;
@@ -473,11 +503,11 @@ static bool pace_field(SaturnDesktop *desktop, const SaturnMachine *machine)
     }
     const uint64_t start = retro_frame_pacer_deadline(&desktop->pacer, SDL_GetTicksNS());
 #ifdef SATURNLLR_GPU_VIDEO
-    if (desktop->interpolation_fps) {
+    if (desktop->interpolation_rate > 0) {
         /* Display deadlines inside this field, each with what the game's
            motion has reached at its phase. */
         retro_presentation_clock_begin(&desktop->display, SDL_NS_PER_SECOND,
-                                       (double)desktop->interpolation_fps, start);
+                                       desktop->interpolation_rate, start);
         uint64_t at;
         double phase;
         bool presented = false;
@@ -525,7 +555,7 @@ bool saturn_desktop_present(SaturnDesktop *desktop, const SaturnMachine *machine
         return false;
     }
 #ifdef SATURNLLR_GPU_VIDEO
-    const bool presented = desktop->interpolation_fps ? saturn_gpu_video_prepare_motion(desktop->gpu, machine) :
+    const bool presented = desktop->interpolation_rate > 0 ? saturn_gpu_video_prepare_motion(desktop->gpu, machine) :
                            desktop->offscreen ? saturn_gpu_video_render(desktop->gpu, machine) :
                                                 saturn_gpu_video_present(desktop->gpu, machine);
 #else

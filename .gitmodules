@@ -1,30 +1,30 @@
 [submodule "sh2-recomp-core"]
 	path = external/sh2-recomp-core
-	url = https://github.com/mstan/sh2-recomp-core.git
+	url = https://github.com/RetroPortingToolKit/sh2-recomp-core.git
 [submodule "m68k-recomp-core"]
 	path = external/m68k-recomp-core
-	url = https://github.com/mstan/m68k-recomp-core.git
+	url = https://github.com/RetroPortingToolKit/m68k-recomp-core.git
 [submodule "musashi"]
 	path = external/musashi
 	url = https://github.com/kstenerud/Musashi.git
 [submodule "external/shared-cores/recomp-persistence-core"]
 	path = external/shared-cores/recomp-persistence-core
-	url = https://github.com/mstan/recomp-persistence-core.git
+	url = https://github.com/RetroPortingToolKit/recomp-persistence-core.git
 [submodule "external/shared-cores/recomp-input-core"]
 	path = external/shared-cores/recomp-input-core
-	url = https://github.com/mstan/recomp-input-core.git
+	url = https://github.com/RetroPortingToolKit/recomp-input-core.git
 [submodule "external/shared-cores/recomp-diagnostics-core"]
 	path = external/shared-cores/recomp-diagnostics-core
-	url = https://github.com/mstan/recomp-diagnostics-core.git
+	url = https://github.com/RetroPortingToolKit/recomp-diagnostics-core.git
 [submodule "external/shared-cores/recomp-image-core"]
 	path = external/shared-cores/recomp-image-core
-	url = https://github.com/mstan/recomp-image-core.git
+	url = https://github.com/RetroPortingToolKit/recomp-image-core.git
 [submodule "release-tools"]
 	path = external/release-tools
-	url = https://github.com/mstan/segagenesisrecomp.git
+	url = https://github.com/RetroPortingToolKit/segagenesisrecomp.git
 [submodule "external/shared-cores/recomp-mod-core"]
 	path = external/shared-cores/recomp-mod-core
-	url = https://github.com/mstan/recomp-mod-core.git
+	url = https://github.com/RetroPortingToolKit/recomp-mod-core.git
 [submodule "external/shared-cores/recomp-presentation-core"]
 	path = external/shared-cores/recomp-presentation-core
 	url = https://github.com/RetroPortingToolKit/recomp-presentation-core.git

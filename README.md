@@ -1,5 +1,7 @@
 # saturnllr
 
+> ℹ️ **Note from mstan:** This repo and I are now part of [RetroPortingToolkit](https://retroportingtoolkit.com/). I remain a primary maintainer of saturnllr alongside the team. [More info](https://1379.tech/forming-a-collective-retro-porting-toolkit/).
+
 Shared Sega Saturn engine. A title owns its identity, artwork and hook bodies;
 the engine owns the machine, shared recomp-ui app, settings, controllers, Mods,
 input preparation, build profiles and release packaging. Sonic R is the first

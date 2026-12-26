@@ -20,7 +20,7 @@ terms:
   recomp-audio-core and recomp-diagnostics-core are MIT; recomp-image-core
   keeps its own mixed PolyForm Noncommercial and MIT terms.
 - `external/release-tools` pins
-  [segagenesisrecomp](https://github.com/mstan/segagenesisrecomp) for its 68000
+  [segagenesisrecomp](https://github.com/RetroPortingToolKit/segagenesisrecomp) for its 68000
   generator and release utilities, under that repository's license.
 
 Saturn hardware notes cited in comments, such as Mednafen's SCSP DSP

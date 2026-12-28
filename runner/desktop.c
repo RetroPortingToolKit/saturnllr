@@ -2,6 +2,7 @@
 #include "motion_pace.h"
 #include "saturnllr/perf.h"
 #include "video.h"
+#include "saturn_remix.h"
 #include "recomp_input.h"
 #include "recomp_audio.h"
 #include "retro_presentation/pacing.h"
@@ -45,7 +46,9 @@ struct SaturnDesktop {
     SaturnPresentScale scale;
     bool hard_scaling;
     unsigned width, height;
+    bool texture_argb;
 #endif
+    SaturnRemix *remix;
     /* Host audio delivery: the SDL stream belongs to the desktop; resampling
        to the device rate, the bounded ring, drift control and stall
        concealment come from recomp-audio-core. SCSP synthesis stays in the
@@ -545,6 +548,12 @@ bool saturn_desktop_video_target(SaturnDesktop *desktop, unsigned *width, unsign
     return true;
 }
 
+void saturn_desktop_set_remix(SaturnDesktop *desktop, SaturnRemix *remix)
+{
+    if (desktop)
+        desktop->remix = remix;
+}
+
 bool saturn_desktop_present(SaturnDesktop *desktop, const SaturnMachine *machine)
 {
     uint64_t start = saturn_perf_now();
@@ -569,23 +578,33 @@ bool saturn_desktop_present(SaturnDesktop *desktop, const SaturnMachine *machine
     int draw_width = 0, draw_height = 0;
     const bool sized = SDL_GetRenderOutputSize(desktop->renderer, &draw_width, &draw_height);
     const SaturnPresentRect layout = saturn_present_layout(draw_width, draw_height, width, native_width);
+    SaturnRemixFrame remix_frame = {0};
+    const bool remix_on = saturn_remix_is_active(desktop->remix) &&
+                          saturn_remix_process_frame(desktop->remix, machine, desktop->rgb, width, height,
+                                                     &remix_frame) &&
+                          remix_frame.argb && remix_frame.width && remix_frame.height;
     /* Even dots are made at the size they are shown. SDL repeats the picture's pixels for hard ones. */
-    const bool even = !desktop->hard_scaling && layout.width > 0 && layout.height > 0;
-    const unsigned image_width = even ? (unsigned)layout.width : width, image_height = even ? (unsigned)layout.height : height;
-    if (image_width != desktop->width || image_height != desktop->height) {
+    const bool even = !remix_on && !desktop->hard_scaling && layout.width > 0 && layout.height > 0;
+    const unsigned image_width = remix_on ? remix_frame.width : (even ? (unsigned)layout.width : width);
+    const unsigned image_height = remix_on ? remix_frame.height : (even ? (unsigned)layout.height : height);
+    if (image_width != desktop->width || image_height != desktop->height || remix_on != desktop->texture_argb) {
         if (desktop->image)
             SDL_DestroyTexture(desktop->image);
         desktop->width = image_width;
         desktop->height = image_height;
-        desktop->image = SDL_CreateTexture(desktop->renderer, SDL_PIXELFORMAT_RGB24,
+        desktop->texture_argb = remix_on;
+        desktop->image = SDL_CreateTexture(desktop->renderer,
+                                           remix_on ? SDL_PIXELFORMAT_ARGB8888 : SDL_PIXELFORMAT_RGB24,
                                            SDL_TEXTUREACCESS_STREAMING, (int)image_width, (int)image_height);
         if (desktop->image)
-            SDL_SetTextureScaleMode(desktop->image, SDL_SCALEMODE_NEAREST);
+            SDL_SetTextureScaleMode(desktop->image, remix_on ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
     }
     bool uploaded = desktop->image != NULL;
     void *pixels;
     int pitch;
-    if (uploaded && even) {
+    if (uploaded && remix_on) {
+        uploaded = SDL_UpdateTexture(desktop->image, NULL, remix_frame.argb, (int)image_width * 4);
+    } else if (uploaded && even) {
         uploaded = SDL_LockTexture(desktop->image, NULL, &pixels, &pitch);
         if (uploaded) {
             uploaded = saturn_present_scale(&desktop->scale, desktop->rgb, width, height, pixels, (size_t)pitch,

@@ -5,6 +5,7 @@
 
 typedef struct SaturnDesktop SaturnDesktop;
 typedef struct SaturnGpuVideo SaturnGpuVideo;
+typedef struct SaturnRemix SaturnRemix;
 
 /* Shared audio bridge counters, summed across drained-stall restarts. */
 typedef struct {
@@ -42,6 +43,7 @@ SaturnDesktop *saturn_desktop_open(const char *title, bool fit, bool hard_scalin
                                    unsigned fullscreen, unsigned volume, const SaturnDesktopInput input[2],
                                    SaturnGpuVideo *gpu, bool hidden, unsigned interpolation_fps);
 void saturn_desktop_close(SaturnDesktop *desktop);
+void saturn_desktop_set_remix(SaturnDesktop *desktop, SaturnRemix *remix);
 bool saturn_desktop_poll(SaturnDesktop *desktop, uint16_t buttons[2], bool connected[2]);
 bool saturn_desktop_present(SaturnDesktop *desktop, const SaturnMachine *machine);
 double saturn_desktop_interpolation_rate(const SaturnDesktop *desktop);

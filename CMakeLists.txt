@@ -227,8 +227,11 @@ endfunction()
 
 if(SATURNLLR_SH2_INTERPRETER OR SATURNLLR_BIOS)
     add_executable(saturn-bios engine/mods.cpp runner/bios.c runner/battery.c runner/pad_replay.c runner/replay_session.c runner/perf_report.c
-                   runner/host_sampler.c)
+                   runner/host_sampler.c runner/saturn_remix.c)
     target_link_libraries(saturn-bios PRIVATE saturnllr::machine saturnllr::disc saturn_shared_atomic saturn_shared_presentation)
+    if(NOT WIN32)
+        target_link_libraries(saturn-bios PRIVATE ${CMAKE_DL_LIBS})
+    endif()
     set_property(SOURCE runner/bios.c APPEND PROPERTY COMPILE_DEFINITIONS
                  SATURNLLR_BUILD_PROFILE_NAME="${SATURNLLR_BUILD_PROFILE}")
     if(SATURNLLR_AUDIO STREQUAL "block")

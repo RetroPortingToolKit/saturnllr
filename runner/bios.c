@@ -36,6 +36,7 @@
 #include "present_scale.h"
 #endif
 #include "video.h"
+#include "saturn_remix.h"
 #ifdef SATURNLLR_TITLE_WIDE_SCENES
 #include "saturn_wide_title.h"
 #endif
@@ -136,6 +137,8 @@ typedef struct {
     unsigned width, height;
     unsigned output_width, output_height; /* Zero: the picture itself. Otherwise the window that shows it. */
     bool hard_scaling;
+    SaturnRemix *remix;
+    SaturnRemixFrame remix_frame;
 #if defined(SATURNLLR_GPU_VIDEO)
     SaturnGpuVideo *gpu;
 #elif defined(SATURNLLR_DESKTOP)
@@ -412,6 +415,11 @@ static bool render_frame(const SaturnMachine *machine, FrameImage *image)
         fputc('\n', stderr);
         return false;
     }
+    image->remix_frame.argb = NULL;
+    if (saturn_remix_is_active(image->remix)) {
+        saturn_remix_process_frame(image->remix, machine, image->rgb, image->width, image->height,
+                                   &image->remix_frame);
+    }
     return true;
 }
 
@@ -452,6 +460,18 @@ static bool hash_frame(FrameHashes *hashes, const FrameImage *image, uint64_t fi
 /* PNG captures use recomp-presentation-core's deterministic encoder. */
 static bool dump_frame(const FrameImage *image, const char *path)
 {
+    if (image->remix_frame.argb && image->remix_frame.width && image->remix_frame.height) {
+        FILE *output = recomp_file_open_exclusive(path, 1);
+        if (!output) {
+            perror(path);
+            return false;
+        }
+        const bool written = rp_png_write_argb_sink(rp_png_file_sink, output, image->remix_frame.argb,
+                                                    (int)image->remix_frame.width,
+                                                    (int)image->remix_frame.height,
+                                                    (int)image->remix_frame.width) == 0;
+        return fclose(output) == 0 && written;
+    }
     const size_t count = (size_t)image->width * image->height;
     uint32_t *pixels = malloc(count * sizeof(*pixels));
     if (!pixels) {
@@ -1283,8 +1303,17 @@ int SATURNLLR_RUNNER_ENTRY(int argc, char **argv)
     unsigned pulse[2] = {0};
     unsigned failed_frames = 0;
     bool presentation_ok = true;
+#ifdef SATURNLLR_TITLE_NAME
+    SaturnRemix *remix = saturn_remix_create(NULL, SATURNLLR_TITLE_NAME);
+#else
+    SaturnRemix *remix = saturn_remix_create(NULL, "Sega Saturn");
+#endif
+#ifdef SATURNLLR_DESKTOP
+    if (desktop && remix)
+        saturn_desktop_set_remix(desktop, remix);
+#endif
     FrameImage image = {.capacity = saturn_runner_capture_bytes(pixel_scale), .output_width = output_width,
-                        .output_height = output_height, .hard_scaling = hard_scaling};
+                        .output_height = output_height, .hard_scaling = hard_scaling, .remix = remix};
 #ifdef SATURNLLR_GPU_VIDEO
     image.gpu = gpu;
 #endif
@@ -1809,6 +1838,7 @@ review_finished:
 #ifdef SATURNLLR_GPU_VIDEO
     saturn_gpu_video_close(gpu);
 #endif
+    saturn_remix_destroy(remix);
     saturn_machine_destroy(machine);
     saturn_host_sampler_destroy(sampler);
     saturn_cue_close(disc);

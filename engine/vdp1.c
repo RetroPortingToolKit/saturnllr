@@ -49,6 +49,18 @@ void saturn_vdp1_power_on(SaturnVdp1 *video)
 #endif
 }
 
+void saturn_vdp1_clock_reset(SaturnVdp1 *video)
+{
+    /* The erase area and its colour outlive the SMPC's clock change. Street Fighter Alpha 2 sets them once, before its movie, then changes to
+       the 352-dot clock and asks for an erase with every picture without writing them again: back at zero they cleared a single dot, and
+       everything that moved left a trail. */
+    const uint16_t data = video->erase_data, upper_left = video->erase_upper_left, lower_right = video->erase_lower_right;
+    saturn_vdp1_power_on(video);
+    video->erase_data = data;
+    video->erase_upper_left = upper_left;
+    video->erase_lower_right = lower_right;
+}
+
 #ifdef SATURNLLR_GPU_VIDEO
 void saturn_vdp1_mark_vram(SaturnVdp1 *video, unsigned offset, unsigned bytes)
 {

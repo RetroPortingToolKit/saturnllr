@@ -67,6 +67,7 @@ typedef struct {
 typedef enum { SATURN_VDP1_IDLE, SATURN_VDP1_DRAW_END, SATURN_VDP1_UNSUPPORTED } SaturnVdp1Result;
 
 void saturn_vdp1_power_on(SaturnVdp1 *video);
+void saturn_vdp1_clock_reset(SaturnVdp1 *video);
 bool saturn_vdp1_read(const SaturnVdp1 *video, uint32_t address, unsigned size, uint32_t *value);
 bool saturn_vdp1_write(SaturnVdp1 *video, uint32_t address, unsigned size, uint32_t value,
                        uint64_t clocks);

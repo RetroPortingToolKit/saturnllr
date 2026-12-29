@@ -31,7 +31,8 @@ DiscHeader Disc::read_saturn_header()
     if (field(sector, 0, 16) != "SEGA SEGASATURN")
         throw std::runtime_error("Missing Saturn System ID on track 1");
     const auto size = big_endian_word(sector, 0xe0);
-    if (size < 0x1000 || size > 0x8000 || (size & 3) ||
+    // At least the system ID, the security code and one area code; PowerSlave and Quake declare 0xe2c.
+    if (size < 0x100 + 0xd00 + 0x20 || size > 0x8000 || (size & 3) ||
         (size + DataSector{}.size() - 1) / DataSector{}.size() > tracks().front().end_lba)
         throw std::runtime_error("Invalid Saturn Initial Program size");
     return {field(sector, 0x20, 10), field(sector, 0x2a, 6),

@@ -37,6 +37,16 @@ int main() { try {
     { std::ofstream file("track.bin",std::ios::binary); file.write(reinterpret_cast<const char *>(raw.data()),raw.size()); }
     std::ofstream("disc.cue") << "FILE \"track.bin\" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n";
     const auto original=bytes("track.bin"), cue=bytes("disc.cue");
+    // A short Initial Program: ID, security code, one area code and a jump (0xe2c bytes on PowerSlave's disc).
+    std::ofstream("small.cue") << "FILE \"small.bin\" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n";
+    for (const uint8_t low : {uint8_t(0x2c),uint8_t(0x1c)}) {
+        data(0)[0xe2]=0x0e; data(0)[0xe3]=low;
+        { std::ofstream file("small.bin",std::ios::binary); file.write(reinterpret_cast<const char *>(raw.data()),raw.size()); }
+        saturnllr::Disc small("small.cue");
+        if (low == 0x2c) check(small.read_saturn_header().initial_program_size == 0xe2c);
+        else rejected([&] { small.read_saturn_header(); });
+    }
+    data(0)[0xe2]=0x10; data(0)[0xe3]=0;
     saturnllr::Disc disc("disc.cue");
     const auto header=disc.read_saturn_header(); const auto boot=disc.first_read_file();
     saturnllr::export_boot_inputs(disc,header,boot,"exported");

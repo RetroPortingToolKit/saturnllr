@@ -1,10 +1,14 @@
 """Read title data and generate the engine app's private build header."""
 import argparse
 import json
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_project import read_manifest
+
 def load(path):
-    data = json.loads(Path(path).read_text(encoding='utf-8'))
+    data = read_manifest(path, format='json')
     if data.get('schema') != 'saturn-title-1':
         raise ValueError('Unsupported Saturn title declaration')
     if data.get('kind', 'disc') not in ('disc', 'firmware'):

@@ -153,7 +153,7 @@ def main():
     generated=args.build/'native-inputs'
     generated.mkdir(parents=True,exist_ok=True)
     configure=[args.cmake,'-S',args.title_root,'-B',args.build,'-G','Ninja',
-               '-DBUILD_TESTING=OFF',*cmake_compilers(cc=args.cc, cxx=args.cxx),
+               '-DBUILD_TESTING=OFF',*cmake_compilers(cc=args.cc, cxx=args.cxx, build=args.build),
                f'-DSATURNLLR_BIOS={args.bios}', '-DSATURNLLR_SH2_INTERPRETER=OFF',
                '-DSATURNLLR_DISC=direct', '-DSATURNLLR_BOOT='+('firmware' if firmware else 'direct')]
     import re

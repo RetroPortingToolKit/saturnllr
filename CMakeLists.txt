@@ -295,10 +295,8 @@ if(SATURNLLR_SH2_INTERPRETER OR SATURNLLR_BIOS)
         target_link_libraries(saturn-bios PRIVATE SDL3::SDL3)
         target_sources(saturn-bios PRIVATE runner/present_layout.cpp runner/present_scale.c runner/motion_pace.c)
         if(WIN32 AND TARGET SDL3::SDL3-shared)
-            add_custom_command(TARGET saturn-bios POST_BUILD
-                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                    "$<TARGET_FILE:SDL3::SDL3-shared>" "$<TARGET_FILE_DIR:saturn-bios>"
-                VERBATIM)
+            include("${CMAKE_CURRENT_SOURCE_DIR}/external/shared-cores/recomp-platform-core/windows/Runtime.cmake")
+            recomp_copy_runtime_files(saturn-bios "$<TARGET_FILE:SDL3::SDL3-shared>")
         endif()
     endif()
     if(SATURNLLR_DESKTOP)
@@ -501,11 +499,10 @@ if(BUILD_TESTING)
             set_target_properties(${program} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shader-tests")
         endforeach()
         if(TARGET SDL3::SDL3-shared)
-            add_custom_target(saturn_shader_test_runtime
-                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shader-tests"
-                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                    "$<TARGET_FILE:SDL3::SDL3-shared>" "${CMAKE_CURRENT_BINARY_DIR}/shader-tests"
-                VERBATIM)
+            include("${CMAKE_CURRENT_SOURCE_DIR}/external/shared-cores/recomp-platform-core/windows/Runtime.cmake")
+            recomp_runtime_copy_command(_stage_sdl "${CMAKE_CURRENT_BINARY_DIR}/shader-tests"
+                "$<TARGET_FILE:SDL3::SDL3-shared>")
+            add_custom_target(saturn_shader_test_runtime ${_stage_sdl} VERBATIM)
             add_dependencies(saturn-vdp2-shader-test saturn_shader_test_runtime)
             add_dependencies(saturn-vdp1-shader-test saturn_shader_test_runtime)
             add_dependencies(saturn-present-shader-test saturn_shader_test_runtime)

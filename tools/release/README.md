@@ -2,7 +2,7 @@
 
 `stage_windows.py` assembles a new Windows x64 stage from a consumer-owned JSON
 recipe. It supports explicit MinGW-w64 or MSVC build provenance. It uses the
-pinned `external/release-tools` provider for transitive PE imports, architecture
+pinned `recomp-platform-core` provider for transitive PE imports, architecture
 checks and unresolved-import rejection. It does not build or select a runtime.
 Other operating-system layouts are not qualified by this command.
 

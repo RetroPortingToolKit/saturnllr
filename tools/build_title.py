@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_build import build_command, configure_command, job_count
 from recomp_toolchain import cmake_compilers
 
 sys.dont_write_bytecode=True
@@ -124,7 +125,7 @@ def main():
     p.add_argument('--bios',type=Path,required=True)
     p.add_argument('--build',type=Path,required=True)
     p.add_argument('--profile',choices=['quick','release','review','lle','qa-stop-on-miss'],default='quick')
-    p.add_argument('--jobs',type=int,default=min(4,os.cpu_count() or 1))
+    p.add_argument('--jobs',type=int)
     p.add_argument('--cmake',default='cmake')
     p.add_argument('--cc',default='gcc')
     p.add_argument('--cxx',default='g++')
@@ -148,14 +149,20 @@ def main():
         raise ValueError('A firmware title takes --bios without --disc')
     if digest(args.bios) != data['bios_sha256']:
         raise ValueError('The BIOS does not match the title declaration')
+    if args.jobs is None:
+        args.jobs = min(job_count(default=4), os.cpu_count() or 1)
     if args.jobs < 1 or args.jobs > (os.cpu_count() or 1):
         raise ValueError('Select a positive compiler job count no greater than the logical CPU count')
     generated=args.build/'native-inputs'
     generated.mkdir(parents=True,exist_ok=True)
-    configure=[args.cmake,'-S',args.title_root,'-B',args.build,'-G','Ninja',
+    os.environ['CMAKE_BUILD_PARALLEL_LEVEL'] = str(args.jobs)
+    cmake_flags = [
                '-DBUILD_TESTING=OFF',*cmake_compilers(cc=args.cc, cxx=args.cxx, build=args.build),
                f'-DSATURNLLR_BIOS={args.bios}', '-DSATURNLLR_SH2_INTERPRETER=OFF',
                '-DSATURNLLR_DISC=direct', '-DSATURNLLR_BOOT='+('firmware' if firmware else 'direct')]
+    def configure(flags):
+        run(configure_command(args.cmake, args.title_root, args.build, [*cmake_flags, *flags]))
+
     import re
     cue_text=args.disc.read_text(encoding='utf-8-sig') if args.disc else ''
     # Identity includes all track bytes, not just the small CUE description.
@@ -198,13 +205,13 @@ def main():
     def preparation_binary():
         nonlocal prepared
         if prepared: return
-        run(configure+['-DSATURNLLR_CPU=catalog','-DSATURNLLR_TIME=lockstep','-DSATURNLLR_AUDIO=sample',
+        configure(['-DSATURNLLR_CPU=catalog','-DSATURNLLR_TIME=lockstep','-DSATURNLLR_AUDIO=sample',
                        '-DSATURNLLR_PREPARE=ON','-DSATURNLLR_VIDEO=software','-DSATURNLLR_BUILD_PROFILE=review',
                        '-DSATURNLLR_DEBUG_RINGS=ON','-DSATURNLLR_BIOS_ADDITIONAL_RAM=',
                        '-DSATURNLLR_SOUND_ADDITIONAL=','-DSATURNLLR_DSP_PROGRAMS=',
                        '-DSATURNLLR_SCU_DSP_PROGRAMS='])
-        run([args.cmake,'--build',args.build,'--target','saturn-bios','saturn-title-inputs','M68kStepRecomp',
-             '--parallel',args.jobs])
+        run(build_command(args.cmake, args.build, ['saturn-bios', 'saturn-title-inputs', 'M68kStepRecomp'],
+                          jobs=args.jobs))
         prepared=True
     def disc_inputs(folder, products, argv):
         """Files of the original disc, extracted once."""
@@ -314,7 +321,7 @@ def main():
         'SATURNLLR_M68K_STEP_RECOMP':(args.build/('M68kStepRecomp'+suffix)).as_posix()})
     # The same existing function compiler used by released Saturn apps. The
     # game declares image spans and its own loader handoffs, never a pipeline.
-    run([args.cmake,'--build',args.build,'--target','sh2_function_aot','--parallel',args.jobs])
+    run(build_command(args.cmake, args.build, 'sh2_function_aot', jobs=args.jobs))
     evidence_folder=generated/'evidence'
     evidence_folder.mkdir(exist_ok=True)
     for path in evidence_folder.iterdir(): path.unlink()
@@ -511,10 +518,10 @@ def main():
         if shader: video.append('-DSATURNLLR_GPU_DXC_DXIL='+str(shader))
     native=['-DSATURNLLR_CPU=catalog','-DSATURNLLR_TIME=lockstep','-DSATURNLLR_AUDIO=sample'] if args.profile=='lle' else [
         '-DSATURNLLR_CPU=function','-DSATURNLLR_TIME=events','-DSATURNLLR_AUDIO=block']
-    run(configure+video+native+['-C',generated/'inputs.cmake','-C',generated/'functions.cmake','-DSATURNLLR_PREPARE=OFF',
+    configure(video+native+['-C',generated/'inputs.cmake','-C',generated/'functions.cmake','-DSATURNLLR_PREPARE=OFF',
                    '-DSATURNLLR_BUILD_PROFILE='+args.profile,
                    '-DSATURNLLR_DEBUG_RINGS='+('OFF' if args.profile=='release' else 'ON')])
-    run([args.cmake,'--build',args.build,'--target','saturn-title','--parallel',args.jobs])
+    run(build_command(args.cmake, args.build, 'saturn-title', jobs=args.jobs))
 
 if __name__=='__main__':
     main()

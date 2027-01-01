@@ -10,11 +10,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
-import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "external/shared-cores/recomp-platform-core"))
+from recomp_archive import write_entries
 
 ENGINE = Path(__file__).resolve().parents[2]
 SCHEMA = "saturnllr-windows-release-1"
@@ -83,15 +86,8 @@ def archive_stage(stage: Path, archive: Path) -> None:
         raise ValueError("Pending archive already exists")
     try:
         files = sorted(p for p in stage.rglob("*") if p.is_file())
-        with zipfile.ZipFile(pending, "x", compression=zipfile.ZIP_DEFLATED) as output:
-            for path in files:
-                output.write(regular(path), path.relative_to(stage).as_posix())
-        with zipfile.ZipFile(pending) as output:
-            if output.namelist() != [p.relative_to(stage).as_posix() for p in files]:
-                raise ValueError("Archive inventory differs")
-            for entry, path in zip(output.infolist(), files):
-                if hashlib.sha256(output.read(entry)).hexdigest() != digest(path):
-                    raise ValueError(f"Archive bytes differ: {entry.filename}")
+        entries = {path.relative_to(stage).as_posix(): regular(path) for path in files}
+        write_entries(pending, entries, hashes={name: digest(path) for name, path in entries.items()})
         pending.rename(archive)
     finally:
         pending.unlink(missing_ok=True)

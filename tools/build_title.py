@@ -15,6 +15,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_toolchain import cmake_compilers
+
 sys.dont_write_bytecode=True
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from title_manifest import load
@@ -150,7 +153,7 @@ def main():
     generated=args.build/'native-inputs'
     generated.mkdir(parents=True,exist_ok=True)
     configure=[args.cmake,'-S',args.title_root,'-B',args.build,'-G','Ninja',
-               '-DBUILD_TESTING=OFF',f'-DCMAKE_C_COMPILER={args.cc}',f'-DCMAKE_CXX_COMPILER={args.cxx}',
+               '-DBUILD_TESTING=OFF',*cmake_compilers(cc=args.cc, cxx=args.cxx),
                f'-DSATURNLLR_BIOS={args.bios}', '-DSATURNLLR_SH2_INTERPRETER=OFF',
                '-DSATURNLLR_DISC=direct', '-DSATURNLLR_BOOT='+('firmware' if firmware else 'direct')]
     import re

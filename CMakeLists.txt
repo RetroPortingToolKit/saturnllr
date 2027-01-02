@@ -530,10 +530,10 @@ if(BUILD_TESTING)
     target_include_directories(saturn-smpc-function-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/engine"
                                $<TARGET_PROPERTY:saturnllr_machine,INTERFACE_INCLUDE_DIRECTORIES>)
     add_test(NAME saturn_smpc_function COMMAND saturn-smpc-function-test)
-    add_executable(saturn-save-state-test tests/save_state.c) # Includes engine/machine.c.
+    add_executable(saturn-save-state-test tests/save_state.c runner/pad_replay.c) # Includes engine/machine.c.
     target_compile_definitions(saturn-save-state-test PRIVATE $<TARGET_PROPERTY:saturnllr_machine,COMPILE_DEFINITIONS>)
     target_include_directories(saturn-save-state-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/engine")
-    target_link_libraries(saturn-save-state-test PRIVATE saturnllr::state_slots saturnllr::machine sh2-recomp-core::interpreter)
+    target_link_libraries(saturn-save-state-test PRIVATE saturnllr::state_slots saturnllr::machine recomp-persistence-core::core sh2-recomp-core::interpreter)
     if(NOT WIN32)
         target_link_libraries(saturn-save-state-test PRIVATE m)
     endif()

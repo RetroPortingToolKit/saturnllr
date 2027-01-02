@@ -1,6 +1,7 @@
 /* The saved state of a whole machine, without a game. The machine's own file is included for its structs and tables. */
 #include "../engine/machine.c"
 
+#include "../runner/pad_replay.h"
 #include "saturnllr/state_slots.h"
 
 #define CHECK(test) do { if (!(test)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #test); return 1; } } while (0)
@@ -402,6 +403,32 @@ static int test_slots(void)
     return 0;
 }
 
+/* A replayed recording goes back and ahead with the poll number of a loaded machine. */
+static int test_replayed_pads(void)
+{
+    static const char path[] = "pads.csv";
+    FILE *file = fopen(path, "w");
+    CHECK(file);
+    fputs("poll,field,ports,pad1_connected,pad1_buttons,pad2_connected,pad2_buttons\n", file);
+    for (unsigned row = 0; row < 6; ++row)
+        fprintf(file, "%u,%u,3,1,%04x,0,0000\n", row, row * 2, (row + 1) * 8);
+    CHECK(fclose(file) == 0);
+    SaturnMachine *machine = saturn_machine_create(bios, sizeof(bios), NULL, NULL, 0);
+    SaturnPadReplay replay;
+    CHECK(machine && saturn_pad_replay_open(&replay, machine, path, NULL));
+    static const unsigned polls[] = {0, 1, 2, 3, 1, 2, 5, 6, 7, 4, 5, 9, 0};
+    for (unsigned i = 0; i < sizeof(polls) / sizeof(*polls); ++i) {
+        SaturnDigitalPad pads[2] = {{0}};
+        saturn_pad_replay_poll(&replay, polls[i], 3, pads);
+        /* After the last row the buttons are up. */
+        CHECK(!replay.failed && pads[0].connected && pads[0].pressed == (polls[i] < 6 ? (polls[i] + 1) * 8 : 0));
+    }
+    CHECK(saturn_pad_replay_close(&replay));
+    remove(path);
+    saturn_machine_destroy(machine);
+    return 0;
+}
+
 int main(void)
 {
     for (unsigned section = 0; section < STATE_SECTIONS; ++section)
@@ -413,5 +440,6 @@ int main(void)
     CHECK(!test_every_section());
     CHECK(!test_going_on());
     CHECK(!test_slots());
+    CHECK(!test_replayed_pads());
     return 0;
 }

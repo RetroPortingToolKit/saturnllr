@@ -8,6 +8,7 @@
 typedef struct {
     const SaturnMachine *machine;
     FILE *input, *output;
+    uint64_t next; /* The poll of the next input row. */
     SaturnDigitalPad last[2];
     bool failed, strict, optional_output;
 } SaturnPadReplay;

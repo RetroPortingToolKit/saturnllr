@@ -196,6 +196,23 @@ const char *saturn_machine_boot_error(const SaturnMachine *machine);
 /* Apply persistent data immediately after power-on, before executing guest code. */
 bool saturn_machine_load_battery(SaturnMachine *machine, const SaturnBattery *battery);
 void saturn_machine_get_battery(SaturnMachine *machine, SaturnBattery *battery);
+/* The whole machine, saved and loaded between frames: every memory and device in a section of its own, without host addresses.
+ * Only the build that made a state can load it. What belongs to the host stays as it is now: callbacks, held buttons, the
+ * shape of the window and the mounted disc, which must be the same. So do variables of a title's own functions.
+ * A save sends native SH-2 code back through its entry lookup, exactly as a load does, so a run that saves and one that loads
+ * go on the same way. NULL without memory, while a mod is being applied, or when VDP1's pictures cannot be read. */
+typedef struct SaturnMachineState SaturnMachineState;
+SaturnMachineState *saturn_machine_save_state(SaturnMachine *machine);
+bool saturn_machine_load_state(SaturnMachine *machine, const SaturnMachineState *state);
+void saturn_machine_free_state(SaturnMachineState *state);
+/* A state's bytes, and a machine from them. Returns why not, and then the machine is as it was. Nothing here tells two builds or
+ * two discs apart: saturnllr/state_slots.h does, and writes the files. */
+const void *saturn_machine_state_bytes(const SaturnMachineState *state, size_t *size);
+const char *saturn_machine_restore_state(SaturnMachine *machine, const void *bytes, size_t size);
+/* What the state files compare: the names and sizes of a state's fields in this build, and the BIOS and disc of this machine.
+ * False when the disc cannot be read. */
+void saturn_machine_describe_state(void (*visit)(void *user, const void *bytes, size_t size), void *user);
+bool saturn_machine_visit_media(const SaturnMachine *machine, void (*visit)(void *user, const void *bytes, size_t size), void *user);
 /* Advance the next eligible SH-2 and any due machine events. */
 Sh2StepResult saturn_machine_step(SaturnMachine *machine);
 Sh2StepResult saturn_machine_run_frame(SaturnMachine *machine);
@@ -223,6 +240,10 @@ void saturn_machine_sound_cpu_coverage(const SaturnMachine *machine, uint64_t *n
 void saturn_machine_sound_dsp_coverage(const SaturnMachine *machine, uint64_t *native, uint64_t *interpreted);
 uint64_t saturn_machine_audio_samples(const SaturnMachine *machine, uint64_t *audible);
 bool saturn_machine_sound_word(const SaturnMachine *machine, uint32_t pc, uint16_t *word);
+/* The compiled sound entry the lookup binds at a sound RAM pc, or null. */
+const M68kStepEntry *saturn_machine_sound_binding(const SaturnMachine *machine, uint32_t pc);
+/* The lookup's own table: the machine keeps its allocation across saves, loads and refusals. */
+const M68kStepEntry *const *saturn_machine_sound_code(const SaturnMachine *machine);
 const uint8_t *saturn_machine_sound_ram(const SaturnMachine *machine, size_t *bytes);
 bool saturn_machine_peek_sound_slot(const SaturnMachine *machine, unsigned slot, unsigned word,
                                     uint16_t *value);

@@ -8,6 +8,7 @@
 #include "execution_map.h"
 #include "memory.h"
 #include "perf.h"
+#include "save_state.h"
 #include "scsp.h"
 #ifdef SATURNLLR_FUNCTION_CPU
 #include "native_misses.h"
@@ -3326,6 +3327,27 @@ bool saturn_machine_sound_word(const SaturnMachine *machine, uint32_t pc, uint16
     return saturn_scsp_fetch(&machine->sound, pc, word);
 }
 
+const M68kStepEntry *saturn_machine_sound_binding(const SaturnMachine *machine, uint32_t pc)
+{
+#ifdef SATURNLLR_BLOCK_AUDIO
+    return saturn_scsp_bound_entry(&machine->sound, pc);
+#else
+    (void)machine;
+    (void)pc;
+    return NULL;
+#endif
+}
+
+const M68kStepEntry *const *saturn_machine_sound_code(const SaturnMachine *machine)
+{
+#ifdef SATURNLLR_BLOCK_AUDIO
+    return machine->sound.bound_code;
+#else
+    (void)machine;
+    return NULL;
+#endif
+}
+
 const uint8_t *saturn_machine_sound_ram(const SaturnMachine *machine, size_t *bytes)
 {
     *bytes = sizeof(machine->sound.ram);
@@ -3810,4 +3832,389 @@ bool saturn_machine_render_wide_frame(const SaturnMachine *machine, unsigned mar
 #endif
     saturn_machine_perf_frontend(machine, SATURN_PERF_COMPOSE, saturn_perf_now() - start);
     return ok;
+}
+
+#ifdef SATURNLLR_FUNCTION_CPU
+#define T SaturnCpu
+static const SaturnStateField cpu_fields[] = {
+    KEPT(machine), STRUCT(context, saturn_state_sh2_context), STRUCT(bsc, saturn_state_bsc), STRUCT(system, saturn_state_system),
+    STRUCT(cache, saturn_state_cache), STRUCT(divu, saturn_state_divu), STRUCT(dmac, saturn_state_dmac), STRUCT(frt, saturn_state_frt),
+    STRUCT(stats, saturn_state_cpu_stats), SAVED(speed_rest), REBUILT(function), KEPT(fiber), KEPT(idle_fiber), SAVED(result),
+    SAVED(dispatch_resume), SAVED(interpreter_fallback), SAVED(miss_pc), SAVED(miss_reason), REBUILT(module), REBUILT(resolved_module),
+    REBUILT(miss_module), REBUILT(resolved), SAVED(module_tail), SAVED(episode_start), SAVED(episode_reason), SAVED(episode_origin),
+    SAVED(caller_origin), SAVED(caller_interpreted), SAVED(miss_returned), SAVED(miss_entry), SAVED(interrupted),
+    SAVED(interrupted_pc), REBUILT(miss_row), REBUILT(miss_start), SAVED(native_store), SAVED(parked), SAVED(miss_stop),
+    SAVED(slice_clock)
+};
+#else
+#define T SaturnCpu
+static const SaturnStateField cpu_fields[] = {
+    KEPT(machine), STRUCT(context, saturn_state_sh2_context), STRUCT(bsc, saturn_state_bsc), STRUCT(system, saturn_state_system),
+    STRUCT(cache, saturn_state_cache), STRUCT(divu, saturn_state_divu), STRUCT(dmac, saturn_state_dmac), STRUCT(frt, saturn_state_frt),
+    STRUCT(stats, saturn_state_cpu_stats), SAVED(speed_rest),
+#ifdef SATURNLLR_SH2_INTERPRETER
+    SAVED(fetched_pc), SAVED(fetched_word)
+#endif
+};
+#endif
+static const SaturnStateShape state_cpu = SATURN_STATE_SHAPE(SaturnCpu, cpu_fields);
+#undef T
+
+#define T SaturnMachine
+static const SaturnStateField machine_fields[] = {
+    KEPT(mod_transaction),
+#ifdef SATURNLLR_SH2_DIAGNOSTIC_FALLBACK
+    KEPT(miss_sink), KEPT(miss_user),
+#endif
+    KEPT(bios), KEPT(firmware), KEPT(copies), KEPT(copy_count), KEPT(ram_catalogs), KEPT(ram_catalog_count),
+#ifdef SATURNLLR_INDEXED_NATIVE_DISPATCH
+    KEPT(native_dispatch),
+#endif
+    SAVED(scu_dma_access),
+#ifdef SATURNLLR_FUNCTION_CPU
+    REBUILT(functions), KEPT(misses), STRUCT(latched_pads, saturn_state_digital_pad), SAVED(event_clock), SAVED(event_pending),
+#endif
+    KEPT(sound_program), KEPT(additional_sound_programs), KEPT(additional_sound_program_count), KEPT(dsp_catalog), KEPT(scu_dsp_catalog),
+    ELSEWHERE(low_ram), ELSEWHERE(high_ram), ELSEWHERE(title_ram), SAVED(title_speed), SAVED(speed), SAVED(next_speed),
+    ELSEWHERE(backup), REBUILT(backup_writes),
+#ifdef SATURNLLR_DIRECT_BOOT
+    SAVED(backup_initialized), SAVED(application_ended),
+#endif
+    SAVED(sdram_mode), ELSEWHERE(scu), ELSEWHERE(smpc), KEPT(pads), KEPT(pad_poll), KEPT(pad_user), ELSEWHERE(vdp1), ELSEWHERE(vdp2),
+    KEPT(disc), ELSEWHERE(cd),
+#ifdef SATURNLLR_DIRECT_BOOT
+    KEPT(boot_error),
+#endif
+    KEPT(cd_command_sink), KEPT(cd_command_user), ELSEWHERE(sound), KEPT(audio_sink), KEPT(audio_user), SAVED(sound_irq_line),
+    SAVED(slave_running), SAVED(vblank), SAVED(master_nmi), KEPT(video_target_width), KEPT(video_target_height), KEPT(video_margin_320),
+    KEPT(video_margin_352), KEPT(wide_quad_x), KEPT(wide_title), ELSEWHERE(wide_scene), KEPT(wide_report), KEPT(wide_seen),
+    KEPT(wide_reached),
+#ifdef SATURNLLR_FRT_WAIT_HLE
+    SAVED(slave_frt_wait),
+#endif
+    SAVED(last_cpu), SAVED(frames),
+#ifdef SATURNLLR_BOARD_DEADLINES
+    SAVED(board_deadline), SAVED(master_irq_ready), SAVED(master_irq_priority), SAVED(master_irq_vector),
+#endif
+    SAVED(scu_dsp_status), ELSEWHERE(cpu), STRUCT(fault, saturn_state_bus_fault), KEPT(profile), KEPT(execution)
+};
+static const SaturnStateShape state_machine = SATURN_STATE_SHAPE(SaturnMachine, machine_fields);
+#undef T
+
+/* In the order of the row. */
+typedef enum {
+    STATE_BOARD, STATE_LOW_RAM, STATE_HIGH_RAM, STATE_BACKUP_RAM, STATE_MASTER, STATE_SLAVE, STATE_SCU, STATE_SMPC, STATE_VDP1,
+    STATE_VDP2, STATE_CD, STATE_SOUND, STATE_WIDE_SCENE,
+    /* Only of a machine that has them. */
+    STATE_TITLE_RAM, STATE_ADDED_DRAWING, STATE_SPRITE_PICTURES, STATE_SECTIONS
+} StateSection;
+typedef struct {
+    char tag[8];
+    const SaturnStateShape *shape; /* NULL for plain bytes. */
+    size_t offset, bytes;          /* In the machine. */
+} StateSectionInfo;
+#define STATE_STRUCT(field, shape) &(shape), offsetof(SaturnMachine, field), 0
+#define STATE_MEMORY(field) NULL, offsetof(SaturnMachine, field), sizeof(((SaturnMachine *)0)->field)
+static const StateSectionInfo state_sections[STATE_SECTIONS] = {
+    [STATE_BOARD] = {"board", &state_machine, 0, 0},
+    [STATE_LOW_RAM] = {"lowram", STATE_MEMORY(low_ram)},
+    [STATE_HIGH_RAM] = {"highram", STATE_MEMORY(high_ram)},
+    [STATE_BACKUP_RAM] = {"backup", STATE_MEMORY(backup)},
+    [STATE_MASTER] = {"master", STATE_STRUCT(cpu[SATURN_MASTER], state_cpu)},
+    [STATE_SLAVE] = {"slave", STATE_STRUCT(cpu[SATURN_SLAVE], state_cpu)},
+    [STATE_SCU] = {"scu", STATE_STRUCT(scu, saturn_state_scu)},
+    [STATE_SMPC] = {"smpc", STATE_STRUCT(smpc, saturn_state_smpc)},
+    [STATE_VDP1] = {"vdp1", STATE_STRUCT(vdp1, saturn_state_vdp1)},
+    [STATE_VDP2] = {"vdp2", STATE_STRUCT(vdp2, saturn_state_vdp2)},
+    [STATE_CD] = {"cd", STATE_STRUCT(cd, saturn_state_cd)},
+    [STATE_SOUND] = {"sound", STATE_STRUCT(sound, saturn_state_scsp)},
+    [STATE_WIDE_SCENE] = {"scene", NULL, 0, sizeof(uint32_t)},
+    [STATE_TITLE_RAM] = {"titleram", NULL, 0, SATURN_TITLE_RAM_SIZE},
+    [STATE_ADDED_DRAWING] = {"added", &saturn_state_added, 0, 0},
+#ifdef SATURNLLR_GPU_VIDEO
+    [STATE_SPRITE_PICTURES] = {"sprites", NULL, 0, 2 * SATURN_VDP1_FRAME_SIZE}
+#else
+    [STATE_SPRITE_PICTURES] = {"sprites", NULL, 0, 2 * SATURN_VDP1_WIDE_FRAME_SIZE}
+#endif
+};
+enum { STATE_HEADER = 12 }; /* The tag and the size of a section. */
+
+struct SaturnMachineState {
+    size_t size;
+    uint8_t bytes[];
+};
+
+static size_t section_bytes(StateSection section)
+{
+    const StateSectionInfo *info = &state_sections[section];
+    return info->shape ? saturn_state_bytes(info->shape) : info->bytes;
+}
+
+static bool has_section(const SaturnMachine *machine, StateSection section)
+{
+    switch (section) {
+    case STATE_TITLE_RAM:
+        return machine->title_ram != NULL;
+    case STATE_ADDED_DRAWING:
+        return machine->vdp1.added != NULL;
+    case STATE_SPRITE_PICTURES:
+#ifdef SATURNLLR_GPU_VIDEO
+        return machine->vdp1.gpu && machine->vdp1.gpu->framebuffers;
+#else
+        return machine->vdp1.wide_frames != NULL;
+#endif
+    default:
+        return true;
+    }
+}
+
+static bool park_function_cpus(SaturnMachine *machine)
+{
+#ifdef SATURNLLR_FUNCTION_CPU
+    for (unsigned i = 0; i < 2; ++i) {
+        const SaturnCpu *cpu = &machine->cpu[i];
+        if (cpu->fiber && !cpu->interpreter_fallback && cpu->function.fault_delay_pending)
+            return false;
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        SaturnCpu *cpu = &machine->cpu[i];
+        if (cpu->fiber && !cpu->interpreter_fallback) {
+            /* A fiber's host stack cannot be kept: publish its registers and restart from them on the next turn. */
+            charge_function(cpu);
+            publish_function(cpu, &cpu->context.state);
+            clear_function_execution(cpu);
+#ifndef SATURNLLR_STOP_ON_MISS
+            cpu->parked = true; /* At the stop the function had reached: its transfers and interrupts come next. */
+#endif
+        } else {
+            park_fiber(cpu); /* The interpreter owns the state, and the fiber is stale. */
+        }
+    }
+#else
+    (void)machine;
+#endif
+    return true;
+}
+
+SaturnMachineState *saturn_machine_save_state(SaturnMachine *machine)
+{
+    if (!machine || machine->mod_transaction || !park_function_cpus(machine))
+        return NULL;
+    size_t size = 0;
+    for (unsigned section = 0; section < STATE_SECTIONS; ++section)
+        if (has_section(machine, section))
+            size += STATE_HEADER + section_bytes(section);
+    SaturnMachineState *state = malloc(sizeof(*state) + size);
+    if (!state)
+        return NULL;
+    state->size = size;
+    uint8_t *out = state->bytes;
+    for (unsigned section = 0; section < STATE_SECTIONS; ++section) {
+        const StateSectionInfo *info = &state_sections[section];
+        if (!has_section(machine, section))
+            continue;
+        const uint32_t bytes = (uint32_t)section_bytes(section);
+        memcpy(out, info->tag, sizeof(info->tag));
+        memcpy(out + sizeof(info->tag), &bytes, sizeof(bytes));
+        out += STATE_HEADER;
+        const void *from = (const uint8_t *)machine + info->offset;
+        uint32_t scene = 0;
+        if (section == STATE_WIDE_SCENE) {
+            scene = machine->wide_scene ? (uint32_t)(machine->wide_scene - machine->wide_title->scenes) + 1 : 0;
+            from = &scene;
+        } else if (section == STATE_TITLE_RAM) {
+            from = machine->title_ram;
+        } else if (section == STATE_ADDED_DRAWING) {
+            from = machine->vdp1.added;
+        } else if (section == STATE_SPRITE_PICTURES) {
+#ifdef SATURNLLR_GPU_VIDEO
+            /* The interface owns the pictures that VDP1 draws. */
+            from = machine->vdp1.gpu->framebuffers(machine->vdp1.gpu_user);
+#else
+            from = machine->vdp1.wide_frames;
+#endif
+            if (!from) {
+                free(state);
+                return NULL;
+            }
+        }
+        if (info->shape) {
+            out = saturn_state_write(info->shape, from, out);
+        } else {
+            memcpy(out, from, bytes);
+            out += bytes;
+        }
+    }
+    return state;
+}
+
+const void *saturn_machine_state_bytes(const SaturnMachineState *state, size_t *size)
+{
+    *size = state->size;
+    return state->bytes;
+}
+
+void saturn_machine_free_state(SaturnMachineState *state)
+{
+    free(state);
+}
+
+/* What follows from the fields that were read. */
+static void finish_load(SaturnMachine *machine, uint32_t scene)
+{
+    machine->wide_scene = scene ? &machine->wide_title->scenes[scene - 1] : NULL;
+    if (machine->wide_title)
+        machine->vdp2.wide_hud = machine->wide_scene ? &machine->wide_scene->hud : NULL;
+    unsigned native;
+    if (!saturn_machine_wide_margin(machine, &native))
+        machine->next_speed = 1; /* The window need not have the shape it had. */
+    ++machine->backup_writes; /* The battery file is now behind. */
+#ifdef SATURNLLR_FUNCTION_CPU
+    machine->scu.dsp.bound = NULL;
+    machine->scu.dsp_event.next.catalog = machine->scu.dsp.catalog;
+    machine->scu.dsp_event.next.bound = NULL;
+    /* The next arrival at a module compares it with the memory there is now. */
+    saturn_function_images_reset(&machine->functions);
+    for (unsigned i = 0; i < 2; ++i) {
+        SaturnCpu *cpu = &machine->cpu[i];
+        cpu->module = cpu->resolved_module = cpu->miss_module = SATURN_NO_FUNCTION_MODULE;
+        cpu->resolved = NULL;
+        cpu->miss_row = 0;
+        cpu->miss_start = 0;
+        load_function(cpu);
+    }
+#endif
+#ifdef SATURNLLR_GPU_VIDEO
+    memset(machine->vdp1.vram_upload_pages, 0xff, sizeof(machine->vdp1.vram_upload_pages));
+    memset(machine->vdp2.vram_upload_pages, 0xff, sizeof(machine->vdp2.vram_upload_pages));
+    machine->vdp2.cram_upload_needed = true;
+#endif
+    machine->sound.dsp_program_dirty = true;
+#ifdef SATURNLLR_BLOCK_AUDIO
+    if (!saturn_scsp_bind_code(&machine->sound)) {
+        /* Without memory for the index the sound CPU does without, and asks again when it runs. */
+        saturn_scsp_release_code(&machine->sound);
+    }
+#endif
+}
+
+const char *saturn_machine_restore_state(SaturnMachine *machine, const void *bytes, size_t size)
+{
+    if (!machine || !bytes)
+        return "there is no state";
+    if (machine->mod_transaction)
+        return "a mod is being applied";
+    /* Everything that can go wrong comes first, and then the machine changes. */
+    const uint8_t *sections[STATE_SECTIONS] = {0}, *in = bytes, *const end = in + size;
+    for (unsigned section = 0; section < STATE_SECTIONS; ++section) {
+        const StateSectionInfo *info = &state_sections[section];
+        uint32_t stored;
+        if (end - in < STATE_HEADER || memcmp(in, info->tag, sizeof(info->tag))) {
+            if (section < STATE_TITLE_RAM)
+                return "the state is not of this machine";
+            continue;
+        }
+        memcpy(&stored, in + sizeof(info->tag), sizeof(stored));
+        in += STATE_HEADER;
+        if (stored != section_bytes(section) || stored > (size_t)(end - in))
+            return "the state is not of this machine";
+        sections[section] = in;
+        in += stored;
+    }
+    if (in != end)
+        return "the state is not of this machine";
+    uint32_t scene;
+    memcpy(&scene, sections[STATE_WIDE_SCENE], sizeof(scene));
+    if (scene > (machine->wide_title ? machine->wide_title->scene_count : 0))
+        return "the state is not of this title";
+
+    SaturnCdBlock *cd = malloc(sizeof(*cd));
+    uint8_t *title_ram = sections[STATE_TITLE_RAM] && !machine->title_ram ? malloc(SATURN_TITLE_RAM_SIZE) : NULL;
+    SaturnAddedDrawing *added = sections[STATE_ADDED_DRAWING] && !machine->vdp1.added ? calloc(1, sizeof(*added)) : NULL;
+    const char *why = NULL;
+    if (!cd || (sections[STATE_TITLE_RAM] && !machine->title_ram && !title_ram) ||
+        (sections[STATE_ADDED_DRAWING] && !machine->vdp1.added && !added))
+        why = "there is not enough memory";
+    if (!why) {
+        *cd = machine->cd;
+        saturn_state_read(&saturn_state_cd, cd, sections[STATE_CD]);
+        if (!saturn_cd_view_again(cd))
+            why = "the disc does not hold the sectors of this state";
+    }
+#ifdef SATURNLLR_GPU_VIDEO
+    if (!why && has_section(machine, STATE_SPRITE_PICTURES) != (sections[STATE_SPRITE_PICTURES] != NULL))
+        why = "the state is of another kind of picture";
+    if (!why && sections[STATE_SPRITE_PICTURES] &&
+        (!machine->vdp1.gpu->restore || !machine->vdp1.gpu->restore(machine->vdp1.gpu_user, sections[STATE_SPRITE_PICTURES])))
+        why = "the graphics device did not take the picture";
+#endif
+    if (why) {
+        free(cd);
+        free(title_ram);
+        free(added);
+        return why;
+    }
+
+#ifdef SATURNLLR_FUNCTION_CPU
+    for (unsigned i = 0; i < 2; ++i)
+        clear_function_execution(&machine->cpu[i]);
+#endif
+    machine->cd = *cd;
+    free(cd);
+    if (title_ram)
+        machine->title_ram = title_ram;
+    if (added)
+        machine->vdp1.added = added;
+    for (unsigned section = 0; section < STATE_TITLE_RAM; ++section) {
+        const StateSectionInfo *info = &state_sections[section];
+        void *to = (uint8_t *)machine + info->offset;
+        if (section == STATE_CD || section == STATE_WIDE_SCENE)
+            continue;
+        if (info->shape)
+            saturn_state_read(info->shape, to, sections[section]);
+        else
+            memcpy(to, sections[section], info->bytes);
+    }
+    /* A title keeps the memory it asked for after the save. Then it was as at power-on. */
+    if (sections[STATE_TITLE_RAM])
+        memcpy(machine->title_ram, sections[STATE_TITLE_RAM], SATURN_TITLE_RAM_SIZE);
+    else if (machine->title_ram)
+        memset(machine->title_ram, 0, SATURN_TITLE_RAM_SIZE);
+    if (sections[STATE_ADDED_DRAWING])
+        saturn_state_read(&saturn_state_added, machine->vdp1.added, sections[STATE_ADDED_DRAWING]);
+    else if (machine->vdp1.added)
+        memset(machine->vdp1.added, 0, sizeof(*machine->vdp1.added));
+#ifndef SATURNLLR_GPU_VIDEO
+    if (machine->vdp1.wide_frames) {
+        if (sections[STATE_SPRITE_PICTURES])
+            memcpy(machine->vdp1.wide_frames, sections[STATE_SPRITE_PICTURES], 2 * SATURN_VDP1_WIDE_FRAME_SIZE);
+        else
+            memset(machine->vdp1.wide_frames, 0, 2 * SATURN_VDP1_WIDE_FRAME_SIZE);
+    }
+#endif
+    finish_load(machine, scene);
+    return NULL;
+}
+
+bool saturn_machine_load_state(SaturnMachine *machine, const SaturnMachineState *state)
+{
+    return state && !saturn_machine_restore_state(machine, state->bytes, state->size);
+}
+
+void saturn_machine_describe_state(void (*visit)(void *user, const void *bytes, size_t size), void *user)
+{
+    for (unsigned section = 0; section < STATE_SECTIONS; ++section) {
+        const uint64_t bytes = section_bytes(section);
+        visit(user, state_sections[section].tag, sizeof(state_sections[section].tag));
+        visit(user, &bytes, sizeof(bytes));
+        if (state_sections[section].shape)
+            saturn_state_describe(state_sections[section].shape, visit, user);
+    }
+}
+
+bool saturn_machine_visit_media(const SaturnMachine *machine, void (*visit)(void *user, const void *bytes, size_t size), void *user)
+{
+    visit(user, machine->bios, SATURN_BIOS_SIZE);
+    return !machine->disc.layout.track_count ||
+           (saturn_disc_visit_samples(&machine->disc, visit, user) && saturn_disc_visit_program(&machine->disc, visit, user));
 }

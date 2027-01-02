@@ -44,6 +44,18 @@ bool saturn_pad_replay_open(SaturnPadReplay *replay, const SaturnMachine *machin
     return true;
 }
 
+/* A load takes the machine, and with it the poll number, back or ahead. */
+static bool find_poll(SaturnPadReplay *replay, uint64_t index)
+{
+    char line[128];
+    if (index == replay->next)
+        return true;
+    if (fseek(replay->input, 0, SEEK_SET) != 0 || !fgets(line, sizeof(line), replay->input))
+        return false;
+    for (uint64_t row = 0; row < index && fgets(line, sizeof(line), replay->input); ++row) {}
+    return !ferror(replay->input);
+}
+
 static bool read_poll(FILE *file, uint64_t index, uint64_t field, unsigned ports,
                       bool strict, SaturnDigitalPad pads[2])
 {
@@ -86,11 +98,12 @@ void saturn_pad_replay_poll(void *user, uint64_t index, unsigned ports, SaturnDi
         return;
     const uint64_t field = saturn_machine_frame_count(replay->machine);
     if (replay->input) {
-        if (!read_poll(replay->input, index, field, ports, replay->strict, replay->last)) {
+        if (!find_poll(replay, index) || !read_poll(replay->input, index, field, ports, replay->strict, replay->last)) {
             fprintf(stderr, "Invalid Saturn pad replay at poll %" PRIu64 " (ports %u)\n", index, ports);
             replay->failed = true;
             return;
         }
+        replay->next = index + 1;
         pads[0] = replay->last[0];
         pads[1] = replay->last[1];
     }

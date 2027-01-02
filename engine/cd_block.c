@@ -453,6 +453,7 @@ static void advance_drive(SaturnCdBlock *cd, uint64_t clocks)
             return;
         const unsigned slot = (cd->audio_head + cd->audio_count) % SATURN_CD_AUDIO_SECTORS;
 #ifdef SATURNLLR_DIRECT_DISC
+        cd->audio_fad[slot] = cd->fad;
         cd->audio[slot] = view_host_sector(cd, cd->fad);
         medium_ok = cd->audio[slot] != NULL;
 #else
@@ -1046,4 +1047,40 @@ void saturn_cd_advance(SaturnCdBlock *cd, uint64_t clocks)
     cd->interrupt |= CD_CMOK;
     if (cd->command_sink)
         cd->command_sink(cd->command_user, clocks, cd->command, cd->response, cd->interrupt);
+}
+
+bool saturn_cd_view_again(SaturnCdBlock *cd)
+{
+    if (cd->audio_head >= SATURN_CD_AUDIO_SECTORS || cd->audio_count > SATURN_CD_AUDIO_SECTORS || cd->free_count > SATURN_CD_BUFFERS)
+        return false;
+#ifdef SATURNLLR_DIRECT_DISC
+    for (unsigned i = 0; i < SATURN_CD_BUFFERS; ++i)
+        cd->sectors[i].raw = NULL;
+    for (unsigned i = 0; i < SATURN_CD_AUDIO_SECTORS; ++i)
+        cd->audio[i] = NULL;
+#endif
+    for (unsigned p = 0; p < SATURN_CD_SELECTORS; ++p) {
+        const SaturnCdPartition *partition = &cd->partitions[p];
+        if (partition->count > SATURN_CD_BUFFERS)
+            return false;
+        for (unsigned i = 0; i < partition->count; ++i) {
+            if (partition->slots[i] >= SATURN_CD_BUFFERS)
+                return false;
+#ifdef SATURNLLR_DIRECT_DISC
+            SaturnCdSector *sector = &cd->sectors[partition->slots[i]];
+            sector->raw = cd->source ? view_host_sector(cd, sector->fad) : NULL;
+            if (!sector->raw)
+                return false;
+#endif
+        }
+    }
+#ifdef SATURNLLR_DIRECT_DISC
+    for (unsigned i = 0; i < cd->audio_count; ++i) {
+        const unsigned slot = (cd->audio_head + i) % SATURN_CD_AUDIO_SECTORS;
+        cd->audio[slot] = cd->source ? view_host_sector(cd, cd->audio_fad[slot]) : NULL;
+        if (!cd->audio[slot])
+            return false;
+    }
+#endif
+    return true;
 }

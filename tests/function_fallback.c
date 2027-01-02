@@ -1258,9 +1258,64 @@ static int same_turns(void)
     return 0;
 }
 
+/* A state taken in the middle of compiled code: the turns after a save, after a load and in another machine are those of a run without
+   either, with an entry where the code stopped or without one. */
+static int saved_turns(void)
+{
+    enum { TURNS = 3000, SAVED = 1000, LOADED = 1700 };
+    static const Sh2FunctionCode *const compiled[] = {&fallback_a_image, &fallback_m_image}, *const divided[] = {&fallback_a_image, &fallback_n_image};
+    static uint64_t turns[TURNS][2];
+    for (unsigned run = 0; run < 4; ++run) {
+        const bool saving = run & 1;
+        const Sh2FunctionCode *const *code = run < 2 ? compiled : divided;
+        SaturnMachine *machine = create_with(code, 2), *other = create_with(code, 2);
+        CHECK(machine && other);
+        const Arguments master = {.r = {[7] = 100, 0x06003000, DMA_WORD, 0, FLAG_1, 0x2010001f, 0x20100063}, .entry = CODE_M};
+        const Arguments slave = {.r = {[7] = 107, 0x06003100, DMA_WORD, 0, FLAG_1, 0x2010001f, 0x20100063}, .entry = CODE_M};
+        CHECK(boot(other, NULL, NULL) && settle(other));
+        CHECK(boot(machine, &master, &slave));
+        SaturnMachineState *state = NULL;
+        bool loaded = false;
+        for (unsigned i = 0; i < TURNS; ++i) {
+            if (saving && i == LOADED && !loaded) {
+                CHECK(saturn_machine_load_state(machine, state) && saturn_machine_load_state(other, state));
+                loaded = true;
+                i = SAVED;
+            } else if (saving && (i == SAVED || i % 50 == 3)) {
+                SaturnMachineState *now = saturn_machine_save_state(machine);
+                CHECK(now);
+                if (i == SAVED)
+                    state = now;
+                else
+                    saturn_machine_free_state(now);
+            }
+            SaturnMachine *const machines[] = {machine, other};
+            for (unsigned m = 0; m < (loaded ? 2u : 1u); ++m) {
+                CHECK(saturn_machine_step(machines[m]) == SH2_STEP_OK);
+                for (unsigned j = 0; j < 2; ++j) {
+                    const uint64_t clocks = saturn_machine_cpu_stats(machines[m], j).elapsed_clocks;
+                    if (saving && turns[i][j] != clocks) {
+                        fprintf(stderr, "run %u, machine %u, turn %u: SH-2 %u at clock %llu and not %llu\n", run, m, i, j,
+                                (unsigned long long)clocks, (unsigned long long)turns[i][j]);
+                        return 1;
+                    }
+                    turns[i][j] = clocks;
+                }
+            }
+        }
+        CHECK(!saving || loaded);
+        CHECK(!saving || peek(machine, FLAG_1, 4) == peek(other, FLAG_1, 4));
+        CHECK(saturn_machine_cpu_stats(machine, SATURN_MASTER).native_steps > 1000);
+        saturn_machine_free_state(state);
+        saturn_machine_destroy(other);
+        saturn_machine_destroy(machine);
+    }
+    return 0;
+}
+
 int main(void)
 {
-    return same_turns() || thread_switch() || module_writes() || module_proofs() || module_overlap() || store_record() || overlays() || live_words() || arrival_table() || arrivals() || fallback_accounting() || write_outside() || write_beneath() ||
+    return same_turns() || saved_turns() || thread_switch() || module_writes() || module_proofs() || module_overlap() || store_record() || overlays() || live_words() || arrival_table() || arrivals() || fallback_accounting() || write_outside() || write_beneath() ||
            write_across_cpus() || write_by_transfer() || write_before_interrupt() ||
            write_after_handoff() || native_mirrors();
 }

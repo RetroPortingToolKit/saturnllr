@@ -16,7 +16,7 @@ enum {
 typedef struct {
     uint16_t value;
     uint8_t prescaler_ticks;
-    bool running;
+    bool due; /* FFh was written: the next count requests. */
 } SaturnScspTimer;
 
 typedef struct {

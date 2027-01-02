@@ -131,7 +131,7 @@ static bool write_control(SaturnScsp *sound, uint32_t address, uint16_t mask, ui
         SaturnScspTimer *timer = &sound->timers[(address - SCSP_TIMER_A) / 2];
         timer->value = merge_word(timer->value, mask & 0x07ff, value);
         timer->prescaler_ticks = 0;
-        timer->running = (timer->value & 0xff) != 0xff;
+        timer->due = (timer->value & 0xff) == 0xff;
         return true;
     }
     case SCSP_SCIEB:
@@ -441,12 +441,13 @@ static void tick_sample(SaturnScsp *sound)
     uint16_t events = IRQ_SAMPLE;
     for (unsigned i = 0; i < 3; ++i) {
         SaturnScspTimer *timer = &sound->timers[i];
-        if (timer->running && ++timer->prescaler_ticks == (1u << (timer->value >> 8))) {
+        if (++timer->prescaler_ticks == (1u << (timer->value >> 8))) {
+            /* A timer never stops: it requests at FFh, goes on to 00h and requests again 256 counts later. */
             timer->prescaler_ticks = 0;
-            if ((++timer->value & 0xff) == 0xff) {
-                timer->running = false;
+            timer->value = (uint16_t)((timer->value & 0x0700) | ((timer->value + 1) & 0xff));
+            if (timer->due || (timer->value & 0xff) == 0xff)
                 events |= (uint16_t)(IRQ_TIMER_A << i);
-            }
+            timer->due = false;
         }
     }
     sound->sound_irq.pending |= events;
@@ -493,9 +494,10 @@ static uint64_t sample_event(const SaturnScsp *sound)
     unsigned samples = 32;
     for (unsigned i = 0; i < 3; ++i) {
         const SaturnScspTimer *timer = &sound->timers[i];
-        if (timer->running && (irq & (IRQ_TIMER_A << i))) {
+        if (irq & (IRQ_TIMER_A << i)) {
             const unsigned prescale = 1u << (timer->value >> 8);
-            const unsigned left = (255 - (timer->value & 255)) * prescale - timer->prescaler_ticks;
+            const unsigned counts = timer->due ? 1 : ((254 - timer->value) & 255) + 1;
+            const unsigned left = counts * prescale - timer->prescaler_ticks;
             if (left < samples)
                 samples = left;
         }

@@ -481,6 +481,28 @@ static int test_loop_programming(void)
 }
 
 /* The LFO's noise waveform (SCSP manual, pages 36, 37 and 76, and table 4.24). */
+static int test_scsp_timer_goes_on(void)
+{
+    /* A timer that nobody writes again requests every 256 counts (Panzer Dragoon II Zwei's sound driver waits for the second request). */
+    enum { TIMER_B = 1 << 7 };
+    static SaturnScsp sound;
+    uint64_t samples = 0;
+    saturn_scsp_power_on(&sound, NULL);
+    CHECK(saturn_scsp_write(&sound, 0x05b0042a, 2, TIMER_B));
+    for (unsigned value = 0xfd; value <= 0xff; value += 2) {
+        CHECK(saturn_scsp_write(&sound, 0x05b0041a, 2, 0x0100 | value)); /* A count every two samples. */
+        const unsigned first = value == 0xff ? 2 : 4; /* A written FFh requests at the next count. */
+        for (unsigned request = 0; request < 3; ++request) {
+            CHECK(saturn_scsp_write(&sound, 0x05b0042e, 2, TIMER_B) && !saturn_scsp_main_irq(&sound));
+            samples += request ? (request == 1 && value == 0xff ? 510 : 512) : first;
+            const uint64_t clocks = (samples * sound.clock_hz + 44099) / 44100;
+            CHECK(saturn_scsp_advance(&sound, clocks - 1) == M68K_STEP_OK && !saturn_scsp_main_irq(&sound));
+            CHECK(saturn_scsp_advance(&sound, clocks) == M68K_STEP_OK && saturn_scsp_main_irq(&sound));
+        }
+    }
+    return 0;
+}
+
 static int test_lfo_noise(void)
 {
     static const double decibels[8] = {0, 0.4, 0.8, 1.5, 3, 6, 12, 24}, cents[8] = {0, 7, 13.5, 27, 55, 112, 230, 494};
@@ -1702,6 +1724,7 @@ int main(void)
     CHECK(saturn_scsp_advance(&sound, 611) == M68K_STEP_OK);
     CHECK(saturn_scsp_read(&sound, 0x05b00ec0, 2, &value) && value == 0x0900);
     CHECK(output.left == 0x0900 && output.right == 0x0900);
+    CHECK(test_scsp_timer_goes_on() == 0);
     CHECK(test_lfo_noise() == 0);
     CHECK(test_noise_source() == 0);
     CHECK(test_loop_programming() == 0);

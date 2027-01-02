@@ -8,27 +8,21 @@ package inputs. Windows PE discovery belongs to the pinned release provider.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
+import sys
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
-import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "external/shared-cores/recomp-platform-core"))
+from recomp_archive import sha256 as digest, write_entries
 
 ENGINE = Path(__file__).resolve().parents[2]
 SCHEMA = "saturnllr-windows-release-1"
 RELEASE_QUALITY = (b"SATURNLLR_BUILD_V1|profile=release|rings=0|optimized=1|ndebug=1|qa_stop=0|lle=0|END\0")
 FORBIDDEN = {".bin", ".cue", ".iso", ".chd", ".rom", ".ram", ".sav", ".battery",
              ".state", ".wav", ".c", ".cpp", ".h", ".log", ".pdb", ".map"}
-
-
-def digest(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
 
 
 def relative(value: str) -> str:
@@ -78,23 +72,9 @@ def archive_stage(stage: Path, archive: Path) -> None:
     if archive.exists():
         raise ValueError("Archive already exists; verify a replacement before delivery")
     archive.parent.mkdir(parents=True, exist_ok=True)
-    pending = archive.with_suffix(archive.suffix + ".pending")
-    if pending.exists():
-        raise ValueError("Pending archive already exists")
-    try:
-        files = sorted(p for p in stage.rglob("*") if p.is_file())
-        with zipfile.ZipFile(pending, "x", compression=zipfile.ZIP_DEFLATED) as output:
-            for path in files:
-                output.write(regular(path), path.relative_to(stage).as_posix())
-        with zipfile.ZipFile(pending) as output:
-            if output.namelist() != [p.relative_to(stage).as_posix() for p in files]:
-                raise ValueError("Archive inventory differs")
-            for entry, path in zip(output.infolist(), files):
-                if hashlib.sha256(output.read(entry)).hexdigest() != digest(path):
-                    raise ValueError(f"Archive bytes differ: {entry.filename}")
-        pending.rename(archive)
-    finally:
-        pending.unlink(missing_ok=True)
+    files = sorted(p for p in stage.rglob("*") if p.is_file())
+    entries = {path.relative_to(stage).as_posix(): regular(path) for path in files}
+    write_entries(archive, entries)
 
 
 def stage_windows(recipe: dict, provenance: dict, roots: dict[str, Path],

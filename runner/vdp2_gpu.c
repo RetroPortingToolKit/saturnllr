@@ -96,10 +96,28 @@ static unsigned stage_memory(const SaturnGpuVdp2 *gpu, const SaturnVdp2 *video, 
     return count;
 }
 
+uint64_t saturn_gpu_vdp2_scene(SaturnGpuVdp2 *gpu, const SaturnVdp2 *video, unsigned margin, unsigned side_layers, bool *touched)
+{
+    *touched = video->cram_upload_needed;
+    for (unsigned i = 0; i < SATURN_VDP2_UPLOAD_PAGES / 64; ++i)
+        *touched = *touched || video->vram_upload_pages[i];
+    uint64_t hash = 0;
+    if (!saturn_vdp2_gpu_prepare(video, margin, side_layers, &gpu->frame))
+        return hash;
+    const uint8_t *bytes = (const uint8_t *)&gpu->frame;
+    for (size_t i = 0; i + sizeof(uint64_t) <= sizeof(gpu->frame); i += sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, bytes + i, sizeof(word));
+        hash = (hash ^ word) * UINT64_C(0x9e3779b97f4a7c15);
+        hash ^= hash >> 32;
+    }
+    return hash;
+}
+
 bool saturn_gpu_vdp2_encode(SaturnGpuVdp2 *gpu, const SaturnVdp2 *video, SDL_GPUCommandBuffer *commands,
                             SDL_GPUTexture *sprites, unsigned sprite_scale, unsigned sprite_offset,
                             SDL_GPUTexture *output,
-                            unsigned width, unsigned height, unsigned margin, unsigned side_layers)
+                            unsigned width, unsigned height, unsigned margin, unsigned side_layers, bool fine_lines)
 {
     if (!saturn_vdp2_gpu_prepare(video, margin, side_layers, &gpu->frame))
         return SDL_SetError("Unsupported VDP2 scene (TVMD=%04x, BGON=%04x, CCCTL=%04x)",
@@ -124,7 +142,7 @@ bool saturn_gpu_vdp2_encode(SaturnGpuVdp2 *gpu, const SaturnVdp2 *video, SDL_GPU
     SDL_UploadToGPUBuffer(copy, &source, &region, true);
     SDL_EndGPUCopyPass(copy);
 
-    const uint32_t uniforms[] = {width, height, sprite_scale, sprite_offset};
+    const uint32_t uniforms[8] = {width, height, sprite_scale, sprite_offset, fine_lines};
     SDL_PushGPUComputeUniformData(commands, 0, uniforms, sizeof(uniforms));
     const SDL_GPUStorageTextureReadWriteBinding target = {.texture = output, .cycle = true};
     SDL_GPUComputePass *pass = SDL_BeginGPUComputePass(commands, &target, 1, NULL, 0);

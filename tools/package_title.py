@@ -31,8 +31,9 @@ def sources(title):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    for name in ('title-root','disc','bios','build','stage','archive','runtime-dir'):
+    for name in ('title-root','bios','build','stage','archive','runtime-dir'):
         p.add_argument('--'+name,type=Path,required=True)
+    p.add_argument('--disc',type=Path)
     p.add_argument('--cmake',default='cmake')
     p.add_argument('--cc',default='gcc')
     p.add_argument('--cxx',default='g++')
@@ -49,8 +50,9 @@ def main():
     assert_clean(ENGINE,provider)
     source['packager']=default_lineage(ENGINE,provider,title=False)
     if not args.stage_only:
+        media=['--disc',str(args.disc)] if args.disc else []
         subprocess.run([sys.executable,'-I',str(ENGINE/'tools/build_title.py'),
-                        '--title-root',str(title),'--disc',str(args.disc),'--bios',str(args.bios),
+                        '--title-root',str(title),*media,'--bios',str(args.bios),
                         '--build',str(args.build),'--profile','release','--jobs',str(args.jobs),
                         '--cmake',args.cmake,'--cc',args.cc,'--cxx',args.cxx],check=True)
     build=args.build.resolve()
@@ -79,6 +81,8 @@ def main():
                            ('external/shared-cores/recomp-mod-core','recomp-mod-core'),
                            ('external/shared-cores/recomp-image-core','recomp-image-core'),
                            ('external/shared-cores/recomp-input-core','recomp-input-core'),
+                           ('external/shared-cores/recomp-presentation-core','recomp-presentation-core'),
+                           ('external/shared-cores/recomp-audio-core','recomp-audio-core'),
                            ('external/shared-cores/recomp-persistence-core','recomp-persistence-core'),
                            ('external/shared-cores/recomp-diagnostics-core','recomp-diagnostics-core')]:
         root=ENGINE/relative

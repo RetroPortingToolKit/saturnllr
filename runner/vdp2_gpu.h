@@ -14,7 +14,10 @@ void saturn_gpu_vdp2_destroy(SaturnGpuVdp2 *gpu);
 bool saturn_gpu_vdp2_encode(SaturnGpuVdp2 *gpu, const SaturnVdp2 *video, SDL_GPUCommandBuffer *commands,
                             SDL_GPUTexture *sprites, unsigned sprite_scale, unsigned sprite_offset,
                             SDL_GPUTexture *output,
-                            unsigned width, unsigned height, unsigned margin, unsigned side_layers);
+                            unsigned width, unsigned height, unsigned margin, unsigned side_layers, bool fine_lines);
+/* A number for everything that this field's backgrounds are made of, but for the contents of the video memories. touched: they changed
+ * since the last upload. */
+uint64_t saturn_gpu_vdp2_scene(SaturnGpuVdp2 *gpu, const SaturnVdp2 *video, unsigned margin, unsigned side_layers, bool *touched);
 /* Acknowledge the memory uploads after submitting the encoded command buffer. */
 void saturn_gpu_vdp2_submitted(SaturnGpuVdp2 *gpu, SaturnVdp2 *video);
 

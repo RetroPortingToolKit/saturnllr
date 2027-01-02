@@ -28,9 +28,10 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr int refresh_rates[] = {90, 120, 144, 165, 180, 240, 360};
+constexpr int refresh_rates[] = {0, 90, 120, 144, 165, 180, 240, 360}; // Zero follows the display.
 constexpr int sample_counts[] = {2, 4, 8, 16};
-constexpr int aspect_choices[] = {0,16,21,32};
+constexpr int aspect_choices[] = {0,10,16,21,32}; // To nine, except that 10 is 16:10.
+constexpr int resolution_choices[] = {0,1,2,3,4,5,6,7,8}; // Times the console's. Zero follows the display.
 
 struct Preferences {
     std::string bios, disc;
@@ -41,7 +42,10 @@ struct Preferences {
     bool diagnostics = true;
     bool interpolation = false;
     bool supersampling = true;
-    int target_fps = 120;
+    bool high_resolution = true;
+    bool smooth_scaling = false;
+    int resolution = 2;
+    int target_fps = 0;
     int samples = 2;
     int scale = 3;
     int fullscreen = 0;
@@ -71,6 +75,9 @@ Preferences read_preferences(const std::string &path)
         else if (key == "aspect_mode") input >> prefs.wide_aspect;
         else if (key == "interpolation") input >> prefs.interpolation;
         else if (key == "supersampling") input >> prefs.supersampling;
+        else if (key == "high_resolution") input >> prefs.high_resolution;
+        else if (key == "resolution") input >> prefs.resolution;
+        else if (key == "smooth_scaling") input >> prefs.smooth_scaling;
         else if (key == "target_fps") input >> prefs.target_fps;
         else if (key == "samples") input >> prefs.samples;
         else if (key == "scale") input >> prefs.scale;
@@ -93,11 +100,13 @@ Preferences read_preferences(const std::string &path)
         else input.ignore(4096, '\n');
     }
     if (std::find(std::begin(refresh_rates), std::end(refresh_rates), prefs.target_fps) == std::end(refresh_rates))
-        prefs.target_fps = 120;
+        prefs.target_fps = 0;
     if (std::find(std::begin(sample_counts), std::end(sample_counts), prefs.samples) == std::end(sample_counts))
         prefs.samples = 2;
     if (std::find(std::begin(aspect_choices),std::end(aspect_choices),prefs.wide_aspect)==std::end(aspect_choices))
         prefs.wide_aspect = 0;
+    if (prefs.resolution < 0 || prefs.resolution > 8)
+        prefs.resolution = 2;
     return prefs;
 }
 
@@ -109,6 +118,8 @@ bool write_preferences(const std::string &path, const Preferences &prefs)
            << "\ndiagnostics " << prefs.diagnostics << "\nscale " << prefs.scale
            << "\ninterpolation " << prefs.interpolation << "\ntarget_fps " << prefs.target_fps
            << "\nsupersampling " << prefs.supersampling << "\nsamples " << prefs.samples
+           << "\nhigh_resolution " << prefs.high_resolution << "\nresolution " << prefs.resolution
+           << "\nsmooth_scaling " << prefs.smooth_scaling
            << "\nfullscreen " << prefs.fullscreen << "\nvolume " << prefs.volume
            << "\nskip_launcher " << prefs.skip_launcher << '\n';
     for (unsigned i = 0; i < SATURN_INPUT_PORTS; ++i) {
@@ -150,8 +161,10 @@ constexpr ModChoice aspect_option{"aspect", "Picture shape", "", &Preferences::w
                                   aspect_choices,std::size(aspect_choices)};
 
 #ifdef SATURNLLR_GPU_VIDEO
-constexpr ModChoice fps_option{"rate", "Target frame rate", " FPS", &Preferences::target_fps, 120,
+constexpr ModChoice fps_option{"rate", "Target frame rate", " FPS", &Preferences::target_fps, 0,
                                refresh_rates, std::size(refresh_rates)};
+constexpr ModChoice resolution_option{"scale", "Resolution scale", "x", &Preferences::resolution, 2,
+                                      resolution_choices, std::size(resolution_choices)};
 constexpr ModChoice sampling_option{"samples", "Samples per pixel", "x", &Preferences::samples, 2,
                                     sample_counts, std::size(sample_counts)};
 #endif
@@ -164,9 +177,15 @@ constexpr LauncherMod launcher_mods[] = {
 #endif
     {"diagnostics", "record-gameplay", "Diagnostics", "Diagnostics", "Diagnostics",
      "Save a replayable session with controller input, display changes, and a copy of your starting Saturn save.", &Preferences::diagnostics},
+    {"smooth-scaling", "smooth-scaling", "Smooth Scaling", "Smooth Scaling", "Presentation",
+     "Give every pixel of the picture the same share of your window, so nothing shimmers as it moves. Turn off for the original hard pixel edges.",
+     &Preferences::smooth_scaling},
 #ifdef SATURNLLR_GPU_VIDEO
+    {"internal-resolution", "internal-resolution", "Internal Resolution", "Internal Resolution", "Presentation",
+     "Draw the game at a higher resolution than the console, for sharper 3D and smoother edges. Higher scales use more GPU time.",
+     &Preferences::high_resolution, &resolution_option},
     {"frame-interpolation", "interpolation", "Frame Interpolation", "Frame Interpolation", "Presentation",
-     "Generate motion-interpolated frames between Saturn fields. Adds up to one field of display latency.",
+     "Smoother motion: shows pictures in between the ones the game draws, as many a second as your display does unless you choose a rate. The picture runs behind by up to one drawn picture.",
      &Preferences::interpolation, &fps_option},
     {"supersampling", "supersampling", "Supersampling", "Supersampling", "Presentation",
      "Render multiple samples per pixel and average them to smooth edges. Higher settings use more GPU time.",
@@ -250,7 +269,13 @@ int mod_choice(void *, const char *package, const char *feature, const char *id,
     std::snprintf(out->value, sizeof(out->value), "%d", value);
     std::snprintf(out->label, sizeof(out->label), "%d%s", value, mod->option->suffix);
     if (mod->option == &aspect_option)
-        std::snprintf(out->label,sizeof(out->label),value ? "%d:9" : "Fit to screen",value);
+        std::snprintf(out->label,sizeof(out->label),value == 10 ? "16:%d" : value ? "%d:9" : "Fit to screen",value);
+#ifdef SATURNLLR_GPU_VIDEO
+    if (mod->option == &resolution_option && !value)
+        std::snprintf(out->label, sizeof(out->label), "Match display");
+    if (mod->option == &fps_option && !value)
+        std::snprintf(out->label, sizeof(out->label), "Display refresh");
+#endif
     return 1;
 }
 
@@ -345,6 +370,16 @@ int verify_disc(const char *path, RecompLauncherCDiscVerify *result)
     if (!path || !*path)
         return 1;
     result->verdict = 3;
+    if (saturn_title.firmware) {
+        RecompLauncherCBiosVerify bios{};
+        verify_bios(nullptr, path, nullptr, &bios);
+        result->iso_ok = bios.ok;
+        result->verdict = bios.ok ? 1 : 3;
+        result->serial_status = bios.ok ? RECOMP_SERIAL_LISTED : RECOMP_SERIAL_NOT_LISTED;
+        std::snprintf(result->serial, sizeof(result->serial), "%s", saturn_title.bios_name);
+        std::snprintf(result->region, sizeof(result->region), "%s", saturn_title.region);
+        return 1;
+    }
     std::snprintf(result->expected_serials, sizeof(result->expected_serials), "%s %s", saturn_title.product, saturn_title.revision);
     try {
         saturnllr::Disc disc(fs::u8path(path));
@@ -367,6 +402,10 @@ bool ready_to_play(const Preferences &prefs)
 {
     RecompLauncherCBiosVerify bios_result{};
     RecompLauncherCDiscVerify disc_result{};
+    if (saturn_title.firmware) {
+        verify_bios(nullptr, prefs.disc.c_str(), nullptr, &bios_result);
+        return bios_result.ok;
+    }
     verify_bios(nullptr, prefs.bios.c_str(), prefs.disc.c_str(), &bios_result);
     verify_disc(prefs.disc.c_str(), &disc_result);
     return bios_result.ok && disc_result.verdict == 1;
@@ -374,10 +413,11 @@ bool ready_to_play(const Preferences &prefs)
 
 int play_game(const char *exe, const Preferences &prefs, const std::string &battery, const fs::path &profile)
 {
-    std::vector<std::string> arguments = {exe, prefs.bios, "--window", "--disc", prefs.disc,
+    std::vector<std::string> arguments = {exe, saturn_title.firmware ? prefs.disc : prefs.bios, "--window",
         "--battery", battery, "--window-scale", std::to_string(std::clamp(prefs.scale, 1, 8)),
         "--fullscreen", std::to_string(std::clamp(prefs.fullscreen, 0, 2)),
         "--volume", std::to_string(std::clamp(prefs.volume, 0, 100))};
+    if (!saturn_title.firmware) arguments.insert(arguments.end(), {"--disc", prefs.disc});
     if (prefs.test_frames) {
         arguments[2] = "--frames";
         arguments.insert(arguments.begin()+3,std::to_string(prefs.test_frames));
@@ -397,16 +437,23 @@ int play_game(const char *exe, const Preferences &prefs, const std::string &batt
 #endif
     if (prefs.widescreen) {
         arguments.emplace_back("--fit-to-screen");
-        if (prefs.wide_aspect) arguments.insert(arguments.end(),{"--fit-viewport",std::to_string(prefs.wide_aspect),"9"});
+        if (prefs.wide_aspect == 10) arguments.insert(arguments.end(),{"--fit-viewport","16","10"});
+        else if (prefs.wide_aspect) arguments.insert(arguments.end(),{"--fit-viewport",std::to_string(prefs.wide_aspect),"9"});
     }
+    if (!prefs.smooth_scaling)
+        arguments.emplace_back("--hard-scaling");
 #ifdef SATURNLLR_GPU_VIDEO
+    if (prefs.high_resolution) {
+        arguments.emplace_back("--internal-resolution");
+        arguments.emplace_back(prefs.resolution ? std::to_string(prefs.resolution) : "display");
+    }
     if (prefs.supersampling) {
         arguments.emplace_back("--supersampling");
         arguments.emplace_back(std::to_string(prefs.samples));
     }
     if (prefs.interpolation) {
         arguments.emplace_back("--interpolation-fps");
-        arguments.emplace_back(std::to_string(prefs.target_fps));
+        arguments.emplace_back(prefs.target_fps ? std::to_string(prefs.target_fps) : "display");
     }
 #endif
     if (prefs.diagnostics) {
@@ -513,6 +560,7 @@ int open_launcher(int argc, char **argv, int option_start, bool force_launcher)
     prefs.test_frames=test_frames; prefs.test_frame=test_frame; prefs.test_replay=test_replay;
     if (prefs.bios.empty()) prefs.bios = initial_bios;
     if (prefs.disc.empty()) prefs.disc = initial_disc;
+    if (saturn_title.firmware && prefs.disc.empty()) prefs.disc = initial_bios;
     if (!force_launcher && !test_frames && prefs.skip_launcher && ready_to_play(prefs))
         return play_game(argv[0], prefs, battery, folder);
 
@@ -573,6 +621,15 @@ int open_launcher(int argc, char **argv, int option_start, bool force_launcher)
     game.bios_name = "Sega Saturn BIOS";
     game.bios_verify_for_rom = verify_bios;
     game.disc_verify = verify_disc;
+    static const char *const firmware_patterns[] = {"*.bin", "*.rom"};
+    if (saturn_title.firmware) {
+        game.has_bios = 0;
+        game.bios_verify_for_rom = nullptr;
+        game.rom_noun = "BIOS";
+        game.rom_patterns = firmware_patterns;
+        game.num_rom_patterns = 2;
+        game.rom_filter_desc = "Sega Saturn BIOS (.bin .rom)";
+    }
     game.boxart_path = saturn_title.cover;
     game.config_path = ui_config_path.c_str();
     game.host_persists_paths = 1;
@@ -610,7 +667,8 @@ int open_launcher(int argc, char **argv, int option_start, bool force_launcher)
 
     if (!ready_to_play(prefs)) {
         if (pads_ready) SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
-        std::fputs("Choose the supported disc and Saturn BIOS before Play.\n", stderr);
+        std::fputs(saturn_title.firmware ? "Choose the supported Saturn BIOS before Play.\n" :
+                   "Choose the supported disc and Saturn BIOS before Play.\n", stderr);
         return 2;
     }
     return play_game(argv[0], prefs, battery, folder);

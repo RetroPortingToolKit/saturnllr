@@ -21,6 +21,8 @@ static unsigned record(uint8_t *p, uint32_t lba, uint32_t size, const char *name
     p[25]=flags; p[32]=uint8_t(n); std::memcpy(p+33,name,n); return length;
 }
 int main() { try {
+    // What an earlier run left here. An export never writes over anything.
+    for (const char *name : {"exported","files","invalid","failed","short-output","short.bin"}) fs::remove_all(name);
     std::vector<uint8_t> raw(32*2352);
     for (unsigned i=0; i<32; ++i) { auto p=raw.data()+i*2352; std::memset(p+1,255,10); p[15]=1; }
     auto data=[&](unsigned lba) { return raw.data()+lba*2352+16; };
@@ -35,6 +37,16 @@ int main() { try {
     { std::ofstream file("track.bin",std::ios::binary); file.write(reinterpret_cast<const char *>(raw.data()),raw.size()); }
     std::ofstream("disc.cue") << "FILE \"track.bin\" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n";
     const auto original=bytes("track.bin"), cue=bytes("disc.cue");
+    // A short Initial Program: ID, security code, one area code and a jump (0xe2c bytes on PowerSlave's disc).
+    std::ofstream("small.cue") << "FILE \"small.bin\" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n";
+    for (const uint8_t low : {uint8_t(0x2c),uint8_t(0x1c)}) {
+        data(0)[0xe2]=0x0e; data(0)[0xe3]=low;
+        { std::ofstream file("small.bin",std::ios::binary); file.write(reinterpret_cast<const char *>(raw.data()),raw.size()); }
+        saturnllr::Disc small("small.cue");
+        if (low == 0x2c) check(small.read_saturn_header().initial_program_size == 0xe2c);
+        else rejected([&] { small.read_saturn_header(); });
+    }
+    data(0)[0xe2]=0x10; data(0)[0xe3]=0;
     saturnllr::Disc disc("disc.cue");
     const auto header=disc.read_saturn_header(); const auto boot=disc.first_read_file();
     saturnllr::export_boot_inputs(disc,header,boot,"exported");
@@ -57,6 +69,12 @@ int main() { try {
     raw[25*2352+15]=2;
     { std::ofstream file("broken.bin",std::ios::binary); file.write(reinterpret_cast<const char *>(raw.data()),raw.size()); }
     std::ofstream("broken.cue") << "FILE \"broken.bin\" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n";
+    saturnllr::export_root_files(disc,{"FIRST.BIN"},"files");
+    check(bytes("files/FIRST.BIN")==first);
+    for (const char *name : {"FIRST.BIN;1","OTHER.BIN",""}) {
+        rejected([&] { saturnllr::export_root_files(disc,{name},"none"); });
+        check(!fs::exists("none"));
+    }
     const auto broken_original=bytes("broken.bin");
     saturnllr::Disc broken("broken.cue");
     rejected([&] { saturnllr::export_boot_inputs(broken,header,boot,"failed"); });

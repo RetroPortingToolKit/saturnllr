@@ -38,9 +38,15 @@ void saturn_scu_ack_interrupt(SaturnScu *scu, uint8_t vector)
 
 bool saturn_scu_read(SaturnScu *scu, uint32_t address, unsigned size, uint32_t *value)
 {
+    const unsigned offset = address - SCU_BASE;
+    /* The SH-2 can test individual big-endian lanes of IMS and IST. */
+    if (offset >= 0xa0 && offset < 0xa8 && (size == 1 || (size == 2 && !(offset & 1)))) {
+        const uint32_t reg = offset < 0xa4 ? scu->irq_mask : scu->irq_pending;
+        *value = (reg >> (8 * (4 - size - (offset & 3)))) & (size == 1 ? 0xffu : 0xffffu);
+        return true;
+    }
     if (size != 4)
         return false;
-    const unsigned offset = address - SCU_BASE;
     if (offset < 0x60 && !(offset & 3) && (offset & 0x1f) <= 8) {
         *value = scu->dma_config[offset >> 5][(offset & 0x1f) >> 2];
         return true;
@@ -90,6 +96,16 @@ static void update_dma_starts(SaturnScu *scu)
 bool saturn_scu_write(SaturnScu *scu, uint32_t address, unsigned size, uint32_t value)
 {
     const uint32_t offset = address - SCU_BASE;
+    if (offset >= 0xa0 && offset < 0xa8 && (size == 1 || (size == 2 && !(offset & 1)))) {
+        const unsigned shift = 8 * (4 - size - (offset & 3));
+        const uint32_t mask = (size == 1 ? 0xffu : 0xffffu) << shift;
+        /* IST clears on zero. Preserve all other lanes, including pending requests. */
+        if (offset < 0xa4)
+            scu->irq_mask = ((scu->irq_mask & ~mask) | ((value << shift) & mask)) & 0xbfff;
+        else
+            scu->irq_pending &= ~mask | (value << shift);
+        return true;
+    }
     if (size != 4 || (offset & 3))
         return false;
     if (offset < 0x60) {
@@ -238,7 +254,7 @@ static void run_dma(SaturnScu *scu, uint64_t clocks, unsigned triggers,
         SaturnScuDma *dma = &scu->dma[level];
         const unsigned factor = config[5] & 7;
         if (start && !dma->active && (config[4] & DMA_ENABLE) &&
-            ((factor == 7 && (config[4] & DMA_START)) || (triggers & (1u << factor)))) {
+            (triggers & (1u << factor)) && (factor != 7 || (config[4] & DMA_START))) {
             *dma = (SaturnScuDma){
                 .active = true, .source = config[0], .destination = config[1], .descriptor = config[1],
                 .bytes = config[5] & DMA_INDIRECT ? 0 : transfer_bytes(level, config[2]),
@@ -274,7 +290,10 @@ static void run_dma(SaturnScu *scu, uint64_t clocks, unsigned triggers,
             if (ok) {
                 dma->source = source & DMA_ADDRESS_MASK;
                 dma->destination = destination & DMA_ADDRESS_MASK;
-                dma->bytes = transfer_bytes(level, bytes);
+                /* The 12-bit limit of levels 1 and 2 is their count register's; a table entry
+                 * carries a 20-bit count on every level (Guardian Heroes moves 0x23000-byte
+                 * movie pictures to VDP1 through one level-1 entry). */
+                dma->bytes = transfer_bytes(0, bytes);
                 dma->descriptor = (dma->descriptor + 12) & DMA_ADDRESS_MASK;
                 dma->final_descriptor = (source >> 31) != 0;
             }

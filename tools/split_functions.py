@@ -38,7 +38,9 @@ def split(source, symbol, limit):
         for number, group in enumerate(groups):
             parts.append(source.with_name(f'{symbol}_part{number:02}.c'))
             write(parts[-1], f'#include "{header.name}"\n\n' + ''.join(group))
+    # By name: MSYS2's Python writes the separator of a found path differently, so equal paths may not compare equal.
+    kept = {path.name for path in [*parts, header]} if parts else set()
     for path in source.parent.glob(symbol + '_part*'):
-        if re.fullmatch(re.escape(symbol) + r'_part([0-9]+[.]c|s[.]h)', path.name) and path not in parts and not (parts and path == header):
+        if re.fullmatch(re.escape(symbol) + r'_part([0-9]+[.]c|s[.]h)', path.name) and path.name not in kept:
             path.unlink()
     return parts or [source]

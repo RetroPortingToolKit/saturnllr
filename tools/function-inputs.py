@@ -237,7 +237,7 @@ def prepare(args):
     executed.write_bytes(bitmap)
     command = [
         str(args.aot), str(args.image), "-", args.symbol, hex(base),
-        f"--alias={args.alias:#x}", f"--targets={targets}", f"--executed={executed}",
+        f"--alias={args.alias:#x}", f"--targets={targets}", f"--executed={executed}", "--resume-points",
     ]
     if args.local_handoffs:
         command.append(f"--local-handoffs={args.local_handoffs}")

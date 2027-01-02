@@ -48,29 +48,16 @@ static bool hash_executable(const char *exe, uint64_t *hash)
     return ok;
 }
 
+static void hash_part(void *user, const void *bytes, size_t size)
+{
+    uint64_t *hash = user;
+    *hash = hash_bytes(*hash, bytes, size);
+}
+
 static bool hash_disc(const SaturnDiscSource *disc, uint64_t *hash)
 {
     *hash = hash_start;
-    if (!disc)
-        return true;
-    const SaturnDiscLayout *layout = &disc->layout;
-    for (unsigned i = 0; i < layout->track_count; ++i) {
-        const uint32_t first = layout->start_fad[i];
-        const uint32_t end = i + 1 < layout->track_count ? layout->start_fad[i + 1] : layout->leadout_fad;
-        const unsigned samples = layout->data_track[i] && end - first >= 17 ? 17 : 1;
-        /* Fingerprint the logical track layout and sample sectors without scanning the disc at boot. */
-        const char key[] = {(char)(first >> 16), (char)(first >> 8), (char)first,
-                            (char)(end >> 16), (char)(end >> 8), (char)end, (char)layout->data_track[i]};
-        *hash = hash_bytes(*hash, key, sizeof(key));
-        for (unsigned n = 0; n < samples; ++n) {
-            uint8_t sector[SATURN_CD_RAW_BYTES];
-            const uint32_t fad = first + (end - first - 1) * n / samples;
-            if (!disc->read_sector(disc->user, fad, sector))
-                return false;
-            *hash = hash_bytes(*hash, sector, sizeof(sector));
-        }
-    }
-    return true;
+    return !disc || saturn_disc_visit_samples(disc, hash_part, hash);
 }
 
 static bool session_path(char *path, size_t size, const char *directory, const char *file)

@@ -72,6 +72,8 @@ void saturn_cd_boot_ready(SaturnCdBlock *cd);
 bool saturn_cd_read(SaturnCdBlock *cd, uint32_t address, unsigned size, uint32_t *value);
 bool saturn_cd_write(SaturnCdBlock *cd, uint32_t address, unsigned size, uint32_t value,
                      uint64_t clocks);
+/* After a saved state was read: view its sectors in the mounted disc again. False when they are not there. */
+bool saturn_cd_view_again(SaturnCdBlock *cd);
 void saturn_cd_advance(SaturnCdBlock *cd, uint64_t clocks);
 uint64_t saturn_cd_drive_event(const SaturnCdBlock *cd);
 void saturn_cd_set_clock(SaturnCdBlock *cd, uint64_t clocks, unsigned clock_hz);

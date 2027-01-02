@@ -1,7 +1,6 @@
 #ifndef SATURNLLR_MACHINE_H
 #define SATURNLLR_MACHINE_H
 
-#include <stdio.h>
 #include "saturnllr/disc_layout.h"
 #include "sh2_recomp/step.h"
 #include <stdio.h>
@@ -197,25 +196,23 @@ const char *saturn_machine_boot_error(const SaturnMachine *machine);
 /* Apply persistent data immediately after power-on, before executing guest code. */
 bool saturn_machine_load_battery(SaturnMachine *machine, const SaturnBattery *battery);
 void saturn_machine_get_battery(SaturnMachine *machine, SaturnBattery *battery);
-/* Whole-machine quick state, in memory: valid for this machine object in this process only (it keeps pointers
- * to the mounted disc, the title's code tables and the machine's own buffers). Save and load between frames.
- * A save sends native SH-2 code back through its entry lookup, exactly as a load does, so a run that saves and
- * one that loads continue the same way. With GPU video the snapshot holds the shared video interface's VDP1
- * frames and hands them back to it on a load. */
+/* The whole machine, saved and loaded between frames: every memory and device in a section of its own, without host addresses.
+ * Only the build that made a state can load it. What belongs to the host stays as it is now: callbacks, held buttons, the
+ * shape of the window and the mounted disc, which must be the same. So do variables of a title's own functions.
+ * A save sends native SH-2 code back through its entry lookup, exactly as a load does, so a run that saves and one that loads
+ * go on the same way. NULL without memory, while a mod is being applied, or when VDP1's pictures cannot be read. */
 typedef struct SaturnMachineState SaturnMachineState;
 SaturnMachineState *saturn_machine_save_state(SaturnMachine *machine);
 bool saturn_machine_load_state(SaturnMachine *machine, const SaturnMachineState *state);
 void saturn_machine_free_state(SaturnMachineState *state);
-/* A state file for the same title and build. The identity names this executable; a file of another format version,
- * machine, build, title, BIOS or disc, or a damaged one, is refused with a reason and the machine is not touched.
- * A file read gives an in-memory state for this machine, to pass to saturn_machine_load_state. */
-typedef struct {
-    const char *engine, *title, *build;
-} SaturnStateIdentity;
-bool saturn_machine_write_state_file(const SaturnMachine *machine, const SaturnMachineState *state,
-                                     const SaturnStateIdentity *identity, FILE *file);
-SaturnMachineState *saturn_machine_read_state_file(SaturnMachine *machine, const SaturnStateIdentity *identity,
-                                                   FILE *file, const char **reason);
+/* A state's bytes, and a machine from them. Returns why not, and then the machine is as it was. Nothing here tells two builds or
+ * two discs apart: saturnllr/state_slots.h does, and writes the files. */
+const void *saturn_machine_state_bytes(const SaturnMachineState *state, size_t *size);
+const char *saturn_machine_restore_state(SaturnMachine *machine, const void *bytes, size_t size);
+/* What the state files compare: the names and sizes of a state's fields in this build, and the BIOS and disc of this machine.
+ * False when the disc cannot be read. */
+void saturn_machine_describe_state(void (*visit)(void *user, const void *bytes, size_t size), void *user);
+bool saturn_machine_visit_media(const SaturnMachine *machine, void (*visit)(void *user, const void *bytes, size_t size), void *user);
 /* Advance the next eligible SH-2 and any due machine events. */
 Sh2StepResult saturn_machine_step(SaturnMachine *machine);
 Sh2StepResult saturn_machine_run_frame(SaturnMachine *machine);

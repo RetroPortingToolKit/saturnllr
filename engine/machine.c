@@ -8,6 +8,7 @@
 #include "execution_map.h"
 #include "memory.h"
 #include "perf.h"
+#include "save_state.h"
 #include "scsp.h"
 #ifdef SATURNLLR_FUNCTION_CPU
 #include "native_misses.h"
@@ -3833,40 +3834,161 @@ bool saturn_machine_render_wide_frame(const SaturnMachine *machine, unsigned mar
     return ok;
 }
 
-struct SaturnMachineState {
-    const SaturnMachine *owner;
 #ifdef SATURNLLR_FUNCTION_CPU
-    uint8_t *binding;
-    size_t binding_count;
-#endif
-#ifdef SATURNLLR_GPU_VIDEO
-    uint8_t *framebuffers;
-#endif
-    SaturnMachine machine;
+#define T SaturnCpu
+static const SaturnStateField cpu_fields[] = {
+    KEPT(machine), STRUCT(context, saturn_state_sh2_context), STRUCT(bsc, saturn_state_bsc), STRUCT(system, saturn_state_system),
+    STRUCT(cache, saturn_state_cache), STRUCT(divu, saturn_state_divu), STRUCT(dmac, saturn_state_dmac), STRUCT(frt, saturn_state_frt),
+    STRUCT(stats, saturn_state_cpu_stats), SAVED(speed_rest), REBUILT(function), KEPT(fiber), KEPT(idle_fiber), SAVED(result),
+    SAVED(dispatch_resume), SAVED(interpreter_fallback), SAVED(miss_pc), SAVED(miss_reason), REBUILT(module), REBUILT(resolved_module),
+    REBUILT(miss_module), REBUILT(resolved), SAVED(module_tail), SAVED(episode_start), SAVED(episode_reason), SAVED(episode_origin),
+    SAVED(caller_origin), SAVED(caller_interpreted), SAVED(miss_returned), SAVED(miss_entry), SAVED(interrupted),
+    SAVED(interrupted_pc), REBUILT(miss_row), REBUILT(miss_start), SAVED(native_store), SAVED(parked), SAVED(miss_stop),
+    SAVED(slice_clock)
 };
+#else
+#define T SaturnCpu
+static const SaturnStateField cpu_fields[] = {
+    KEPT(machine), STRUCT(context, saturn_state_sh2_context), STRUCT(bsc, saturn_state_bsc), STRUCT(system, saturn_state_system),
+    STRUCT(cache, saturn_state_cache), STRUCT(divu, saturn_state_divu), STRUCT(dmac, saturn_state_dmac), STRUCT(frt, saturn_state_frt),
+    STRUCT(stats, saturn_state_cpu_stats), SAVED(speed_rest),
+#ifdef SATURNLLR_SH2_INTERPRETER
+    SAVED(fetched_pc), SAVED(fetched_word)
+#endif
+};
+#endif
+static const SaturnStateShape state_cpu = SATURN_STATE_SHAPE(SaturnCpu, cpu_fields);
+#undef T
+
+#define T SaturnMachine
+static const SaturnStateField machine_fields[] = {
+    KEPT(mod_transaction),
+#ifdef SATURNLLR_SH2_DIAGNOSTIC_FALLBACK
+    KEPT(miss_sink), KEPT(miss_user),
+#endif
+    KEPT(bios), KEPT(firmware), KEPT(copies), KEPT(copy_count), KEPT(ram_catalogs), KEPT(ram_catalog_count),
+#ifdef SATURNLLR_INDEXED_NATIVE_DISPATCH
+    KEPT(native_dispatch),
+#endif
+    SAVED(scu_dma_access),
+#ifdef SATURNLLR_FUNCTION_CPU
+    REBUILT(functions), KEPT(misses), STRUCT(latched_pads, saturn_state_digital_pad), SAVED(event_clock), SAVED(event_pending),
+#endif
+    KEPT(sound_program), KEPT(additional_sound_programs), KEPT(additional_sound_program_count), KEPT(dsp_catalog), KEPT(scu_dsp_catalog),
+    ELSEWHERE(low_ram), ELSEWHERE(high_ram), ELSEWHERE(title_ram), SAVED(title_speed), SAVED(speed), SAVED(next_speed),
+    ELSEWHERE(backup), REBUILT(backup_writes),
+#ifdef SATURNLLR_DIRECT_BOOT
+    SAVED(backup_initialized), SAVED(application_ended),
+#endif
+    SAVED(sdram_mode), ELSEWHERE(scu), ELSEWHERE(smpc), KEPT(pads), KEPT(pad_poll), KEPT(pad_user), ELSEWHERE(vdp1), ELSEWHERE(vdp2),
+    KEPT(disc), ELSEWHERE(cd),
+#ifdef SATURNLLR_DIRECT_BOOT
+    KEPT(boot_error),
+#endif
+    KEPT(cd_command_sink), KEPT(cd_command_user), ELSEWHERE(sound), KEPT(audio_sink), KEPT(audio_user), SAVED(sound_irq_line),
+    SAVED(slave_running), SAVED(vblank), SAVED(master_nmi), KEPT(video_target_width), KEPT(video_target_height), KEPT(video_margin_320),
+    KEPT(video_margin_352), KEPT(wide_quad_x), KEPT(wide_title), ELSEWHERE(wide_scene), KEPT(wide_report), KEPT(wide_seen),
+    KEPT(wide_reached),
+#ifdef SATURNLLR_FRT_WAIT_HLE
+    SAVED(slave_frt_wait),
+#endif
+    SAVED(last_cpu), SAVED(frames),
+#ifdef SATURNLLR_BOARD_DEADLINES
+    SAVED(board_deadline), SAVED(master_irq_ready), SAVED(master_irq_priority), SAVED(master_irq_vector),
+#endif
+    SAVED(scu_dsp_status), ELSEWHERE(cpu), STRUCT(fault, saturn_state_bus_fault), KEPT(profile), KEPT(execution)
+};
+static const SaturnStateShape state_machine = SATURN_STATE_SHAPE(SaturnMachine, machine_fields);
+#undef T
+
+/* In the order of the row. */
+typedef enum {
+    STATE_BOARD, STATE_LOW_RAM, STATE_HIGH_RAM, STATE_BACKUP_RAM, STATE_MASTER, STATE_SLAVE, STATE_SCU, STATE_SMPC, STATE_VDP1,
+    STATE_VDP2, STATE_CD, STATE_SOUND, STATE_WIDE_SCENE,
+    /* Only of a machine that has them. */
+    STATE_TITLE_RAM, STATE_ADDED_DRAWING, STATE_SPRITE_PICTURES, STATE_SECTIONS
+} StateSection;
+typedef struct {
+    char tag[8];
+    const SaturnStateShape *shape; /* NULL for plain bytes. */
+    size_t offset, bytes;          /* In the machine. */
+} StateSectionInfo;
+#define STATE_STRUCT(field, shape) &(shape), offsetof(SaturnMachine, field), 0
+#define STATE_MEMORY(field) NULL, offsetof(SaturnMachine, field), sizeof(((SaturnMachine *)0)->field)
+static const StateSectionInfo state_sections[STATE_SECTIONS] = {
+    [STATE_BOARD] = {"board", &state_machine, 0, 0},
+    [STATE_LOW_RAM] = {"lowram", STATE_MEMORY(low_ram)},
+    [STATE_HIGH_RAM] = {"highram", STATE_MEMORY(high_ram)},
+    [STATE_BACKUP_RAM] = {"backup", STATE_MEMORY(backup)},
+    [STATE_MASTER] = {"master", STATE_STRUCT(cpu[SATURN_MASTER], state_cpu)},
+    [STATE_SLAVE] = {"slave", STATE_STRUCT(cpu[SATURN_SLAVE], state_cpu)},
+    [STATE_SCU] = {"scu", STATE_STRUCT(scu, saturn_state_scu)},
+    [STATE_SMPC] = {"smpc", STATE_STRUCT(smpc, saturn_state_smpc)},
+    [STATE_VDP1] = {"vdp1", STATE_STRUCT(vdp1, saturn_state_vdp1)},
+    [STATE_VDP2] = {"vdp2", STATE_STRUCT(vdp2, saturn_state_vdp2)},
+    [STATE_CD] = {"cd", STATE_STRUCT(cd, saturn_state_cd)},
+    [STATE_SOUND] = {"sound", STATE_STRUCT(sound, saturn_state_scsp)},
+    [STATE_WIDE_SCENE] = {"scene", NULL, 0, sizeof(uint32_t)},
+    [STATE_TITLE_RAM] = {"titleram", NULL, 0, SATURN_TITLE_RAM_SIZE},
+    [STATE_ADDED_DRAWING] = {"added", &saturn_state_added, 0, 0},
+#ifdef SATURNLLR_GPU_VIDEO
+    [STATE_SPRITE_PICTURES] = {"sprites", NULL, 0, 2 * SATURN_VDP1_FRAME_SIZE}
+#else
+    [STATE_SPRITE_PICTURES] = {"sprites", NULL, 0, 2 * SATURN_VDP1_WIDE_FRAME_SIZE}
+#endif
+};
+enum { STATE_HEADER = 12 }; /* The tag and the size of a section. */
+
+struct SaturnMachineState {
+    size_t size;
+    uint8_t bytes[];
+};
+
+static size_t section_bytes(StateSection section)
+{
+    const StateSectionInfo *info = &state_sections[section];
+    return info->shape ? saturn_state_bytes(info->shape) : info->bytes;
+}
+
+static bool has_section(const SaturnMachine *machine, StateSection section)
+{
+    switch (section) {
+    case STATE_TITLE_RAM:
+        return machine->title_ram != NULL;
+    case STATE_ADDED_DRAWING:
+        return machine->vdp1.added != NULL;
+    case STATE_SPRITE_PICTURES:
+#ifdef SATURNLLR_GPU_VIDEO
+        return machine->vdp1.gpu && machine->vdp1.gpu->framebuffers;
+#else
+        return machine->vdp1.wide_frames != NULL;
+#endif
+    default:
+        return true;
+    }
+}
 
 static bool park_function_cpus(SaturnMachine *machine)
 {
 #ifdef SATURNLLR_FUNCTION_CPU
     for (unsigned i = 0; i < 2; ++i) {
-        SaturnCpu *cpu = &machine->cpu[i];
-        if (cpu->fiber && cpu->function.fault_delay_pending)
+        const SaturnCpu *cpu = &machine->cpu[i];
+        if (cpu->fiber && !cpu->interpreter_fallback && cpu->function.fault_delay_pending)
             return false;
     }
     for (unsigned i = 0; i < 2; ++i) {
         SaturnCpu *cpu = &machine->cpu[i];
-        if (!cpu->fiber)
-            continue;
-        if (cpu->interpreter_fallback) {
-            /* The interpreter owns the state; the parked fiber is stale and is only ever destroyed. */
-            saturn_function_fiber_destroy(cpu->fiber);
-            cpu->fiber = NULL;
-            continue;
+        if (cpu->fiber && !cpu->interpreter_fallback) {
+            /* A fiber's host stack cannot be kept: publish its registers and restart from them on the next turn. */
+            charge_function(cpu);
+            publish_function(cpu, &cpu->context.state);
+            clear_function_execution(cpu);
+#ifndef SATURNLLR_STOP_ON_MISS
+            cpu->parked = true; /* At the stop the function had reached: its transfers and interrupts come next. */
+#endif
+        } else {
+            park_fiber(cpu); /* The interpreter owns the state, and the fiber is stale. */
         }
-        /* A fiber's host stack cannot be kept: publish its registers and restart from them on the next turn. */
-        charge_function(cpu);
-        publish_function(cpu, &cpu->context.state);
-        clear_function_execution(cpu);
     }
 #else
     (void)machine;
@@ -3874,520 +3996,225 @@ static bool park_function_cpus(SaturnMachine *machine)
     return true;
 }
 
-#ifdef SATURNLLR_GPU_VIDEO
-/* A loaded machine's video memory is not what the interface last received: its rasters and
-   uploads start over from the loaded contents. */
-static void restart_video_uploads(SaturnMachine *machine)
-{
-    saturn_vdp1_mark_vram(&machine->vdp1, 0, sizeof(machine->vdp1.vram));
-    saturn_vdp2_mark_vram(&machine->vdp2, 0, sizeof(machine->vdp2.vram));
-    machine->vdp2.cram_upload_needed = true;
-}
-#endif
-
 SaturnMachineState *saturn_machine_save_state(SaturnMachine *machine)
 {
-    if (!machine || !park_function_cpus(machine))
+    if (!machine || machine->mod_transaction || !park_function_cpus(machine))
         return NULL;
-    SaturnMachineState *state = malloc(sizeof(*state));
+    size_t size = 0;
+    for (unsigned section = 0; section < STATE_SECTIONS; ++section)
+        if (has_section(machine, section))
+            size += STATE_HEADER + section_bytes(section);
+    SaturnMachineState *state = malloc(sizeof(*state) + size);
     if (!state)
         return NULL;
-    state->owner = machine;
+    state->size = size;
+    uint8_t *out = state->bytes;
+    for (unsigned section = 0; section < STATE_SECTIONS; ++section) {
+        const StateSectionInfo *info = &state_sections[section];
+        if (!has_section(machine, section))
+            continue;
+        const uint32_t bytes = (uint32_t)section_bytes(section);
+        memcpy(out, info->tag, sizeof(info->tag));
+        memcpy(out + sizeof(info->tag), &bytes, sizeof(bytes));
+        out += STATE_HEADER;
+        const void *from = (const uint8_t *)machine + info->offset;
+        uint32_t scene = 0;
+        if (section == STATE_WIDE_SCENE) {
+            scene = machine->wide_scene ? (uint32_t)(machine->wide_scene - machine->wide_title->scenes) + 1 : 0;
+            from = &scene;
+        } else if (section == STATE_TITLE_RAM) {
+            from = machine->title_ram;
+        } else if (section == STATE_ADDED_DRAWING) {
+            from = machine->vdp1.added;
+        } else if (section == STATE_SPRITE_PICTURES) {
 #ifdef SATURNLLR_GPU_VIDEO
-    state->framebuffers = NULL;
+            /* The interface owns the pictures that VDP1 draws. */
+            from = machine->vdp1.gpu->framebuffers(machine->vdp1.gpu_user);
+#else
+            from = machine->vdp1.wide_frames;
 #endif
-    memcpy(&state->machine, machine, sizeof(*machine));
-#ifdef SATURNLLR_GPU_VIDEO
-    /* The interface owns the VDP1 frames: the snapshot holds a copy to hand back on a load. */
-    if (machine->vdp1.gpu && machine->vdp1.gpu->framebuffers) {
-        const uint8_t *frames = machine->vdp1.gpu->framebuffers(machine->vdp1.gpu_user);
-        if (!frames) {
-            free(state);
-            return NULL;
+            if (!from) {
+                free(state);
+                return NULL;
+            }
         }
-        state->framebuffers = malloc(2 * SATURN_VDP1_FRAME_SIZE);
-        if (!state->framebuffers) {
-            free(state);
-            return NULL;
+        if (info->shape) {
+            out = saturn_state_write(info->shape, from, out);
+        } else {
+            memcpy(out, from, bytes);
+            out += bytes;
         }
-        memcpy(state->framebuffers, frames, 2 * SATURN_VDP1_FRAME_SIZE);
     }
-#endif
-#ifdef SATURNLLR_FUNCTION_CPU
-    state->binding_count = machine->functions.binding ? machine->functions.count : 0;
-    state->binding = NULL;
-    if (state->binding_count) {
-        state->binding = malloc(state->binding_count);
-        if (!state->binding) {
-#ifdef SATURNLLR_GPU_VIDEO
-            free(state->framebuffers);
-#endif
-            free(state);
-            return NULL;
-        }
-        memcpy(state->binding, machine->functions.binding, state->binding_count);
-    }
-#endif
     return state;
 }
 
-/* A failed load leaves the machine valid and owning exactly the allocations it owned before:
-   every step that can refuse happens before the machine changes, and the one fallible step
-   after the copy, the sound lookup rebuild, runs in the machine's own table, which a failed
-   rebuild keeps allocated and installed. */
-bool saturn_machine_load_state(SaturnMachine *machine, const SaturnMachineState *state)
+const void *saturn_machine_state_bytes(const SaturnMachineState *state, size_t *size)
 {
-    if (!machine || !state || state->owner != machine)
-        return false;
-#ifdef SATURNLLR_FUNCTION_CPU
-    if (state->binding_count != (machine->functions.binding ? machine->functions.count : 0))
-        return false;
-    for (unsigned i = 0; i < 2; ++i)
-        clear_function_execution(&machine->cpu[i]);
-#endif
-#ifdef SATURNLLR_GPU_VIDEO
-    /* The saved frames go back through the interface that owns them before the machine
-       changes, so a refused restore leaves the machine exactly as it was. */
-    if (state->framebuffers &&
-        (!machine->vdp1.gpu || !machine->vdp1.gpu->restore ||
-         !machine->vdp1.gpu->restore(machine->vdp1.gpu_user, state->framebuffers)))
-        return false;
-#endif
-    /* Host plumbing set since the save stays as it is now: sinks, input, presentation. */
-    const SaturnPadPoll pad_poll = machine->pad_poll, smpc_pad_poll = machine->smpc.pad_poll;
-    void *const pad_user = machine->pad_user, *const smpc_pad_user = machine->smpc.pad_user;
-    const SaturnCdCommandSink cd_command_sink = machine->cd_command_sink, cd_sink = machine->cd.command_sink;
-    void *const cd_command_user = machine->cd_command_user, *const cd_user = machine->cd.command_user;
-    const SaturnAudioSink audio_sink = machine->audio_sink;
-    void (*const sound_sink)(void *, int16_t, int16_t) = machine->sound.audio_sink;
-    void *const audio_user = machine->audio_user, *const sound_user = machine->sound.audio_user;
-#ifdef SATURNLLR_SH2_DIAGNOSTIC_FALLBACK
-    const SaturnSh2MissSink miss_sink = machine->miss_sink;
-    void *const miss_user = machine->miss_user;
-#endif
-    const unsigned target_width = machine->video_target_width, target_height = machine->video_target_height;
-    const unsigned margin_320 = machine->video_margin_320, margin_352 = machine->video_margin_352;
-    const bool wide_quad_x = machine->wide_quad_x;
-#ifndef SATURNLLR_GPU_VIDEO
-    const bool wide_timing = machine->vdp1.wide_timing;
-    uint8_t *const wide_frames = machine->vdp1.wide_frames;
-#else
-    const SaturnGpuVideoOps *const gpu = machine->vdp1.gpu;
-    void *const gpu_user = machine->vdp1.gpu_user;
-#endif
-    const SaturnWideHudLayout *const wide_hud = machine->vdp2.wide_hud;
-#ifdef SATURNLLR_FUNCTION_CPU
-    /* The compiled-code tables belong to the live machine; only the saved contents come back. */
-    const Sh2FunctionCode *const *const function_code = machine->functions.code;
-    const size_t function_count = machine->functions.count;
-    uint8_t *const function_binding = machine->functions.binding;
-    const SaturnFunctionHandoff *const function_handoffs = machine->functions.handoffs;
-    const size_t function_handoff_count = machine->functions.handoff_count;
-#endif
-#ifdef SATURNLLR_BLOCK_AUDIO
-    /* The compiled sound lookup belongs to the live machine; its allocation stays here. */
-    const M68kStepEntry **const bound_code = machine->sound.bound_code;
-    const size_t bound_words = machine->sound.bound_words, bound_ram_bytes = machine->sound.bound_ram_bytes;
-#endif
-
-    memcpy(machine, &state->machine, sizeof(*machine));
-
-    machine->pad_poll = pad_poll;
-    machine->pad_user = pad_user;
-    machine->smpc.pad_poll = smpc_pad_poll;
-    machine->smpc.pad_user = smpc_pad_user;
-    machine->cd_command_sink = cd_command_sink;
-    machine->cd_command_user = cd_command_user;
-    machine->cd.command_sink = cd_sink;
-    machine->cd.command_user = cd_user;
-    machine->audio_sink = audio_sink;
-    machine->audio_user = audio_user;
-    machine->sound.audio_sink = sound_sink;
-    machine->sound.audio_user = sound_user;
-#ifdef SATURNLLR_SH2_DIAGNOSTIC_FALLBACK
-    machine->miss_sink = miss_sink;
-    machine->miss_user = miss_user;
-#endif
-    machine->video_target_width = target_width;
-    machine->video_target_height = target_height;
-    machine->video_margin_320 = margin_320;
-    machine->video_margin_352 = margin_352;
-    machine->wide_quad_x = wide_quad_x;
-#ifndef SATURNLLR_GPU_VIDEO
-    machine->vdp1.wide_timing = wide_timing;
-    machine->vdp1.wide_frames = wide_frames;
-#else
-    machine->vdp1.gpu = gpu;
-    machine->vdp1.gpu_user = gpu_user;
-#endif
-    machine->vdp2.wide_hud = wide_hud;
-#ifdef SATURNLLR_FUNCTION_CPU
-    machine->functions.code = function_code;
-    machine->functions.count = function_count;
-    machine->functions.binding = function_binding;
-    machine->functions.handoffs = function_handoffs;
-    machine->functions.handoff_count = function_handoff_count;
-    if (state->binding_count)
-        memcpy(machine->functions.binding, state->binding, state->binding_count);
-#endif
-#ifdef SATURNLLR_BLOCK_AUDIO
-    /* The compiled sound lookup belongs to the live machine; its allocation stays here. */
-    machine->sound.bound_code = bound_code;
-    machine->sound.bound_words = bound_words;
-    machine->sound.bound_ram_bytes = bound_ram_bytes;
-#endif
-#ifdef SATURNLLR_GPU_VIDEO
-    restart_video_uploads(machine);
-#endif
-    /* Compiled sound and DSP steps are looked up again for the restored memory. */
-    machine->sound.dsp_program_dirty = true;
-#ifdef SATURNLLR_BLOCK_AUDIO
-    if (!saturn_scsp_bind_code(&machine->sound))
-        return false;
-#endif
-    return true;
+    *size = state->size;
+    return state->bytes;
 }
 
 void saturn_machine_free_state(SaturnMachineState *state)
 {
-    if (!state)
-        return;
-#ifdef SATURNLLR_FUNCTION_CPU
-    free(state->binding);
-#endif
-#ifdef SATURNLLR_GPU_VIDEO
-    free(state->framebuffers);
-#endif
     free(state);
 }
 
-enum { STATE_FILE_VERSION = 2, STATE_FILE_PREFIX = 24 };
-
-typedef struct {
-    char magic[16];
-    uint32_t version, header_bytes;
-    uint32_t options, reserved;
-    uint64_t machine_bytes, binding_count, framebuffers_bytes, payload_hash, bios_hash, disc_hash;
-    char machine[16], engine[64], title[64], build[192];
-} StateFileHeader;
-
-static const char state_file_magic[16] = "SATURNLLR-STATE";
-
-static uint32_t state_file_options(void)
+/* What follows from the fields that were read. */
+static void finish_load(SaturnMachine *machine, uint32_t scene)
 {
-    /* Compile-time choices that change the machine's layout or behaviour. */
-    uint32_t options = 0;
+    machine->wide_scene = scene ? &machine->wide_title->scenes[scene - 1] : NULL;
+    if (machine->wide_title)
+        machine->vdp2.wide_hud = machine->wide_scene ? &machine->wide_scene->hud : NULL;
+    unsigned native;
+    if (!saturn_machine_wide_margin(machine, &native))
+        machine->next_speed = 1; /* The window need not have the shape it had. */
+    ++machine->backup_writes; /* The battery file is now behind. */
 #ifdef SATURNLLR_FUNCTION_CPU
-    options |= 1u << 0;
-#endif
-#ifdef SATURNLLR_SH2_INTERPRETER
-    options |= 1u << 1;
-#endif
-#ifdef SATURNLLR_DIRECT_DISC
-    options |= 1u << 2;
-#endif
-#ifdef SATURNLLR_DIRECT_BOOT
-    options |= 1u << 3;
-#endif
-#ifdef SATURNLLR_BLOCK_AUDIO
-    options |= 1u << 4;
-#endif
-#ifdef SATURNLLR_GPU_VIDEO
-    options |= 1u << 5;
-#endif
-#ifdef SATURNLLR_BOARD_DEADLINES
-    options |= 1u << 6;
-#endif
-#ifdef SATURNLLR_FRT_WAIT_HLE
-    options |= 1u << 7;
-#endif
-#ifdef SATURNLLR_INDEXED_NATIVE_DISPATCH
-    options |= 1u << 8;
-#endif
-#ifdef SATURNLLR_SH2_DIAGNOSTIC_FALLBACK
-    options |= 1u << 9;
-#endif
-    return options;
-}
-
-static uint64_t state_file_hash(uint64_t hash, const void *data, size_t bytes)
-{
-    const uint8_t *byte = data;
-    for (size_t i = 0; i < bytes; ++i)
-        hash = (hash ^ byte[i]) * UINT64_C(0x100000001b3);
-    return hash;
-}
-
-static void state_file_text(char *field, size_t size, const char *text)
-{
-    memset(field, 0, size);
-    if (text)
-        strncpy(field, text, size - 1);
-}
-
-static void state_file_identity(const SaturnMachine *machine, const SaturnStateIdentity *identity, StateFileHeader *header)
-{
-    memset(header, 0, sizeof(*header));
-    memcpy(header->magic, state_file_magic, sizeof(header->magic));
-    header->version = STATE_FILE_VERSION;
-    header->header_bytes = sizeof(*header);
-    header->options = state_file_options();
-    header->machine_bytes = sizeof(SaturnMachine);
-#ifdef SATURNLLR_FUNCTION_CPU
-    header->binding_count = machine->functions.binding ? machine->functions.count : 0;
-#endif
-#ifdef SATURNLLR_GPU_VIDEO
-    /* The interface owns the frames: a file carries their contents when it is attached. */
-    header->framebuffers_bytes = machine->vdp1.gpu ? 2 * SATURN_VDP1_FRAME_SIZE : 0;
-#endif
-    const uint64_t basis = UINT64_C(0xcbf29ce484222325);
-    header->bios_hash = machine->bios ? state_file_hash(basis, machine->bios, SATURN_BIOS_SIZE) : 0;
-    header->disc_hash = state_file_hash(basis, &machine->disc.layout, sizeof(machine->disc.layout));
-    state_file_text(header->machine, sizeof(header->machine), "saturn");
-    state_file_text(header->engine, sizeof(header->engine), identity ? identity->engine : NULL);
-    state_file_text(header->title, sizeof(header->title), identity ? identity->title : NULL);
-    state_file_text(header->build, sizeof(header->build), identity ? identity->build : NULL);
-}
-
-bool saturn_machine_write_state_file(const SaturnMachine *machine, const SaturnMachineState *state,
-                                     const SaturnStateIdentity *identity, FILE *file)
-{
-    if (!machine || !state || state->owner != machine || !file)
-        return false;
-    StateFileHeader header;
-    state_file_identity(machine, identity, &header);
-    uint64_t hash = state_file_hash(UINT64_C(0xcbf29ce484222325), &state->machine, sizeof(state->machine));
-#ifdef SATURNLLR_FUNCTION_CPU
-    if (state->binding_count != header.binding_count)
-        return false;
-    hash = state_file_hash(hash, state->binding, state->binding_count);
-#endif
-#ifdef SATURNLLR_GPU_VIDEO
-    if ((state->framebuffers != NULL) != (header.framebuffers_bytes != 0))
-        return false;
-    if (state->framebuffers)
-        hash = state_file_hash(hash, state->framebuffers, header.framebuffers_bytes);
-#endif
-    header.payload_hash = hash;
-    bool ok = fwrite(&header, sizeof(header), 1, file) == 1 &&
-              fwrite(&state->machine, sizeof(state->machine), 1, file) == 1;
-#ifdef SATURNLLR_FUNCTION_CPU
-    if (ok && state->binding_count)
-        ok = fwrite(state->binding, state->binding_count, 1, file) == 1;
-#endif
-#ifdef SATURNLLR_GPU_VIDEO
-    if (ok && state->framebuffers)
-        ok = fwrite(state->framebuffers, header.framebuffers_bytes, 1, file) == 1;
-#endif
-    return ok && fflush(file) == 0;
-}
-
-/* A file holds another process's addresses: every pointer comes back from the live machine, and the CD block views
-   its sectors again by FAD. Caches that rebind by themselves are cleared. */
-static const char *relocate_state(SaturnMachine *image, const SaturnMachine *live)
-{
-#ifdef SATURNLLR_SH2_DIAGNOSTIC_FALLBACK
-    image->miss_sink = live->miss_sink;
-    image->miss_user = live->miss_user;
-#endif
-    image->bios = live->bios;
-    image->firmware = live->firmware;
-    image->copies = live->copies;
-    image->copy_count = live->copy_count;
-    image->ram_catalogs = live->ram_catalogs;
-    image->ram_catalog_count = live->ram_catalog_count;
-#ifdef SATURNLLR_INDEXED_NATIVE_DISPATCH
-    image->native_dispatch = live->native_dispatch;
-#endif
-#ifdef SATURNLLR_FUNCTION_CPU
-    image->functions.code = live->functions.code;
-    image->functions.count = live->functions.count;
-    image->functions.binding = live->functions.binding;
-    image->functions.handoffs = live->functions.handoffs;
-    image->functions.handoff_count = live->functions.handoff_count;
-#endif
-    image->sound_program = live->sound_program;
-    image->additional_sound_programs = live->additional_sound_programs;
-    image->additional_sound_program_count = live->additional_sound_program_count;
-    image->dsp_catalog = live->dsp_catalog;
-    image->scu_dsp_catalog = live->scu_dsp_catalog;
-    image->pad_poll = live->pad_poll;
-    image->pad_user = live->pad_user;
-    image->disc = live->disc;
-#ifdef SATURNLLR_DIRECT_BOOT
-    image->boot_error = live->boot_error;
-#endif
-    image->cd_command_sink = live->cd_command_sink;
-    image->cd_command_user = live->cd_command_user;
-    image->audio_sink = live->audio_sink;
-    image->audio_user = live->audio_user;
-    image->profile = live->profile;
-    image->execution = live->execution;
+    machine->scu.dsp.bound = NULL;
+    machine->scu.dsp_event.next.catalog = machine->scu.dsp.catalog;
+    machine->scu.dsp_event.next.bound = NULL;
+    /* The next arrival at a module compares it with the memory there is now. */
+    saturn_function_images_reset(&machine->functions);
     for (unsigned i = 0; i < 2; ++i) {
-        SaturnCpu *cpu = &image->cpu[i];
-        cpu->machine = live->cpu[i].machine;
-        cpu->context.bus = live->cpu[i].context.bus;
-        cpu->context.user = live->cpu[i].context.user;
-#ifdef SATURNLLR_FUNCTION_CPU
-        cpu->function = (Sh2FunctionContext){0};
-        cpu->fiber = NULL;
-#endif
-    }
-    image->scu.dsp.catalog = live->scu.dsp.catalog;
-#ifdef SATURNLLR_FUNCTION_CPU
-    image->scu.dsp.bound = NULL;
-    image->scu.dsp_event.next.catalog = live->scu.dsp_event.next.catalog;
-    image->scu.dsp_event.next.bound = NULL;
-#endif
-    image->smpc.pad_poll = live->smpc.pad_poll;
-    image->smpc.pad_user = live->smpc.pad_user;
-    image->vdp1.profile = live->vdp1.profile;
-#ifndef SATURNLLR_GPU_VIDEO
-    image->vdp1.wide_frames = live->vdp1.wide_frames;
-#else
-    image->vdp1.gpu = live->vdp1.gpu;
-    image->vdp1.gpu_user = live->vdp1.gpu_user;
-#endif
-    image->vdp2.profile = live->vdp2.profile;
-    image->vdp2.wide_hud = live->vdp2.wide_hud;
-
-    SaturnCdBlock *cd = &image->cd;
-    cd->source = live->cd.source;
-    cd->command_sink = live->cd.command_sink;
-    cd->command_user = live->cd.command_user;
-    cd->profile = live->cd.profile;
-#ifdef SATURNLLR_DIRECT_DISC
-    const SaturnDiscSource *disc = cd->source;
-    for (unsigned i = 0; i < SATURN_CD_BUFFERS; ++i)
-        cd->sectors[i].raw = NULL;
-    for (unsigned p = 0; p < SATURN_CD_SELECTORS; ++p) {
-        const SaturnCdPartition *partition = &cd->partitions[p];
-        if (partition->count > SATURN_CD_BUFFERS)
-            return "damaged state file";
-        for (unsigned k = 0; k < partition->count; ++k) {
-            const unsigned slot = partition->slots[k];
-            if (slot >= SATURN_CD_BUFFERS || !disc || !disc->view_sector)
-                return "damaged state file";
-            cd->sectors[slot].raw = disc->view_sector(disc->user, cd->sectors[slot].fad);
-            if (!cd->sectors[slot].raw)
-                return "the disc does not hold this state's sectors";
-        }
-    }
-    for (unsigned i = 0; i < SATURN_CD_AUDIO_SECTORS; ++i)
-        cd->audio[i] = NULL;
-    if (cd->audio_head >= SATURN_CD_AUDIO_SECTORS || cd->audio_count > SATURN_CD_AUDIO_SECTORS)
-        return "damaged state file";
-    for (unsigned i = 0; i < cd->audio_count; ++i) {
-        const unsigned slot = (cd->audio_head + i) % SATURN_CD_AUDIO_SECTORS;
-        cd->audio[slot] = disc && disc->view_sector ? disc->view_sector(disc->user, cd->audio_fad[slot]) : NULL;
-        if (!cd->audio[slot])
-            return "the disc does not hold this state's sectors";
+        SaturnCpu *cpu = &machine->cpu[i];
+        cpu->module = cpu->resolved_module = cpu->miss_module = SATURN_NO_FUNCTION_MODULE;
+        cpu->resolved = NULL;
+        cpu->miss_row = 0;
+        cpu->miss_start = 0;
+        load_function(cpu);
     }
 #endif
-
-    SaturnScsp *sound = &image->sound;
-    sound->dsp_catalog = live->sound.dsp_catalog;
+#ifdef SATURNLLR_GPU_VIDEO
+    memset(machine->vdp1.vram_upload_pages, 0xff, sizeof(machine->vdp1.vram_upload_pages));
+    memset(machine->vdp2.vram_upload_pages, 0xff, sizeof(machine->vdp2.vram_upload_pages));
+    machine->vdp2.cram_upload_needed = true;
+#endif
+    machine->sound.dsp_program_dirty = true;
 #ifdef SATURNLLR_BLOCK_AUDIO
-    sound->dsp_block = live->sound.dsp_block;
-    /* The lookup belongs to the machine that built it: a file carries no table, and the load
-       binds its entries again from the restored sound RAM. */
-    sound->bound_code = NULL;
-    sound->bound_words = sound->bound_ram_bytes = 0;
-#else
-    memcpy(sound->dsp_steps, live->sound.dsp_steps, sizeof(sound->dsp_steps));
+    if (!saturn_scsp_bind_code(&machine->sound)) {
+        /* Without memory for the index the sound CPU does without, and asks again when it runs. */
+        saturn_scsp_release_code(&machine->sound);
+    }
 #endif
-    sound->dsp_program_dirty = true; /* Its compiled DSP steps are looked up again for the loaded program. */
-    const M68kStepState sound_cpu = sound->cpu.state;
-    sound->cpu = live->sound.cpu;
-    sound->cpu.state = sound_cpu;
-    sound->program = live->sound.program;
-    sound->additional_programs = live->sound.additional_programs;
-    sound->additional_program_count = live->sound.additional_program_count;
-    sound->profile = live->sound.profile;
-    sound->external_source = live->sound.external_source;
-    sound->external_user = live->sound.external_user;
-    sound->audio_sink = live->sound.audio_sink;
-    sound->audio_user = live->sound.audio_user;
+}
+
+const char *saturn_machine_restore_state(SaturnMachine *machine, const void *bytes, size_t size)
+{
+    if (!machine || !bytes)
+        return "there is no state";
+    if (machine->mod_transaction)
+        return "a mod is being applied";
+    /* Everything that can go wrong comes first, and then the machine changes. */
+    const uint8_t *sections[STATE_SECTIONS] = {0}, *in = bytes, *const end = in + size;
+    for (unsigned section = 0; section < STATE_SECTIONS; ++section) {
+        const StateSectionInfo *info = &state_sections[section];
+        uint32_t stored;
+        if (end - in < STATE_HEADER || memcmp(in, info->tag, sizeof(info->tag))) {
+            if (section < STATE_TITLE_RAM)
+                return "the state is not of this machine";
+            continue;
+        }
+        memcpy(&stored, in + sizeof(info->tag), sizeof(stored));
+        in += STATE_HEADER;
+        if (stored != section_bytes(section) || stored > (size_t)(end - in))
+            return "the state is not of this machine";
+        sections[section] = in;
+        in += stored;
+    }
+    if (in != end)
+        return "the state is not of this machine";
+    uint32_t scene;
+    memcpy(&scene, sections[STATE_WIDE_SCENE], sizeof(scene));
+    if (scene > (machine->wide_title ? machine->wide_title->scene_count : 0))
+        return "the state is not of this title";
+
+    SaturnCdBlock *cd = malloc(sizeof(*cd));
+    uint8_t *title_ram = sections[STATE_TITLE_RAM] && !machine->title_ram ? malloc(SATURN_TITLE_RAM_SIZE) : NULL;
+    SaturnAddedDrawing *added = sections[STATE_ADDED_DRAWING] && !machine->vdp1.added ? calloc(1, sizeof(*added)) : NULL;
+    const char *why = NULL;
+    if (!cd || (sections[STATE_TITLE_RAM] && !machine->title_ram && !title_ram) ||
+        (sections[STATE_ADDED_DRAWING] && !machine->vdp1.added && !added))
+        why = "there is not enough memory";
+    if (!why) {
+        *cd = machine->cd;
+        saturn_state_read(&saturn_state_cd, cd, sections[STATE_CD]);
+        if (!saturn_cd_view_again(cd))
+            why = "the disc does not hold the sectors of this state";
+    }
+#ifdef SATURNLLR_GPU_VIDEO
+    if (!why && has_section(machine, STATE_SPRITE_PICTURES) != (sections[STATE_SPRITE_PICTURES] != NULL))
+        why = "the state is of another kind of picture";
+    if (!why && sections[STATE_SPRITE_PICTURES] &&
+        (!machine->vdp1.gpu->restore || !machine->vdp1.gpu->restore(machine->vdp1.gpu_user, sections[STATE_SPRITE_PICTURES])))
+        why = "the graphics device did not take the picture";
+#endif
+    if (why) {
+        free(cd);
+        free(title_ram);
+        free(added);
+        return why;
+    }
+
+#ifdef SATURNLLR_FUNCTION_CPU
+    for (unsigned i = 0; i < 2; ++i)
+        clear_function_execution(&machine->cpu[i]);
+#endif
+    machine->cd = *cd;
+    free(cd);
+    if (title_ram)
+        machine->title_ram = title_ram;
+    if (added)
+        machine->vdp1.added = added;
+    for (unsigned section = 0; section < STATE_TITLE_RAM; ++section) {
+        const StateSectionInfo *info = &state_sections[section];
+        void *to = (uint8_t *)machine + info->offset;
+        if (section == STATE_CD || section == STATE_WIDE_SCENE)
+            continue;
+        if (info->shape)
+            saturn_state_read(info->shape, to, sections[section]);
+        else
+            memcpy(to, sections[section], info->bytes);
+    }
+    /* A title keeps the memory it asked for after the save. Then it was as at power-on. */
+    if (sections[STATE_TITLE_RAM])
+        memcpy(machine->title_ram, sections[STATE_TITLE_RAM], SATURN_TITLE_RAM_SIZE);
+    else if (machine->title_ram)
+        memset(machine->title_ram, 0, SATURN_TITLE_RAM_SIZE);
+    if (sections[STATE_ADDED_DRAWING])
+        saturn_state_read(&saturn_state_added, machine->vdp1.added, sections[STATE_ADDED_DRAWING]);
+    else if (machine->vdp1.added)
+        memset(machine->vdp1.added, 0, sizeof(*machine->vdp1.added));
+#ifndef SATURNLLR_GPU_VIDEO
+    if (machine->vdp1.wide_frames) {
+        if (sections[STATE_SPRITE_PICTURES])
+            memcpy(machine->vdp1.wide_frames, sections[STATE_SPRITE_PICTURES], 2 * SATURN_VDP1_WIDE_FRAME_SIZE);
+        else
+            memset(machine->vdp1.wide_frames, 0, 2 * SATURN_VDP1_WIDE_FRAME_SIZE);
+    }
+#endif
+    finish_load(machine, scene);
     return NULL;
 }
 
-SaturnMachineState *saturn_machine_read_state_file(SaturnMachine *machine, const SaturnStateIdentity *identity,
-                                                   FILE *file, const char **reason)
+bool saturn_machine_load_state(SaturnMachine *machine, const SaturnMachineState *state)
 {
-    const char *why = NULL;
-    SaturnMachineState *state = NULL;
-    StateFileHeader header, expected;
-    if (!machine || !file)
-        why = "no machine or no file";
-    if (!why) {
-        state_file_identity(machine, identity, &expected);
-        memset(&header, 0, sizeof(header));
-        if (fread(&header, 1, STATE_FILE_PREFIX, file) != STATE_FILE_PREFIX ||
-            memcmp(header.magic, state_file_magic, sizeof(header.magic)))
-            why = "not a saturnllr state file";
-        else if (header.version != STATE_FILE_VERSION)
-            why = "a state file of another format version";
-        else if (header.header_bytes != sizeof(header) ||
-                 fread((char *)&header + STATE_FILE_PREFIX, 1, sizeof(header) - STATE_FILE_PREFIX, file) !=
-                 sizeof(header) - STATE_FILE_PREFIX)
-            why = "damaged state file";
-        else if (memcmp(header.machine, expected.machine, sizeof(header.machine)))
-            why = "a state of another machine";
-        else if (memcmp(header.title, expected.title, sizeof(header.title)))
-            why = "a state of another game";
-        else if (header.options != expected.options || header.machine_bytes != expected.machine_bytes ||
-                 header.binding_count != expected.binding_count ||
-                 header.framebuffers_bytes != expected.framebuffers_bytes ||
-                 memcmp(header.engine, expected.engine, sizeof(header.engine)) ||
-                 memcmp(header.build, expected.build, sizeof(header.build)))
-            why = "a state of another engine build";
-        else if (header.bios_hash != expected.bios_hash)
-            why = "a state made with another BIOS";
-        else if (header.disc_hash != expected.disc_hash)
-            why = "a state of another disc";
+    return state && !saturn_machine_restore_state(machine, state->bytes, state->size);
+}
+
+void saturn_machine_describe_state(void (*visit)(void *user, const void *bytes, size_t size), void *user)
+{
+    for (unsigned section = 0; section < STATE_SECTIONS; ++section) {
+        const uint64_t bytes = section_bytes(section);
+        visit(user, state_sections[section].tag, sizeof(state_sections[section].tag));
+        visit(user, &bytes, sizeof(bytes));
+        if (state_sections[section].shape)
+            saturn_state_describe(state_sections[section].shape, visit, user);
     }
-    if (!why) {
-        state = calloc(1, sizeof(*state));
-        if (!state)
-            why = "out of memory";
-    }
-#ifdef SATURNLLR_FUNCTION_CPU
-    if (!why && header.binding_count && !(state->binding = malloc(header.binding_count)))
-        why = "out of memory";
-    if (state)
-        state->binding_count = why ? 0 : header.binding_count;
-#endif
-#ifdef SATURNLLR_GPU_VIDEO
-    if (!why && header.framebuffers_bytes && !(state->framebuffers = malloc(header.framebuffers_bytes)))
-        why = "out of memory";
-#endif
-    if (!why) {
-        uint64_t hash = UINT64_C(0xcbf29ce484222325);
-        bool ok = fread(&state->machine, sizeof(state->machine), 1, file) == 1;
-        hash = state_file_hash(hash, &state->machine, sizeof(state->machine));
-#ifdef SATURNLLR_FUNCTION_CPU
-        if (ok && state->binding_count) {
-            ok = fread(state->binding, state->binding_count, 1, file) == 1;
-            hash = state_file_hash(hash, state->binding, state->binding_count);
-        }
-#endif
-#ifdef SATURNLLR_GPU_VIDEO
-        if (ok && state->framebuffers) {
-            ok = fread(state->framebuffers, header.framebuffers_bytes, 1, file) == 1;
-            hash = state_file_hash(hash, state->framebuffers, header.framebuffers_bytes);
-        }
-#endif
-        if (!ok || fgetc(file) != EOF || hash != header.payload_hash)
-            why = "damaged state file";
-        else
-            why = relocate_state(&state->machine, machine);
-    }
-    if (why) {
-        saturn_machine_free_state(state);
-        if (reason)
-            *reason = why;
-        return NULL;
-    }
-    state->owner = machine;
-    return state;
+}
+
+bool saturn_machine_visit_media(const SaturnMachine *machine, void (*visit)(void *user, const void *bytes, size_t size), void *user)
+{
+    visit(user, machine->bios, SATURN_BIOS_SIZE);
+    return !machine->disc.layout.track_count ||
+           (saturn_disc_visit_samples(&machine->disc, visit, user) && saturn_disc_visit_program(&machine->disc, visit, user));
 }

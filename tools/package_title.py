@@ -90,6 +90,7 @@ def main():
         found=next((path for path in candidates if path.is_file()),None)
         if found is None: raise ValueError('Missing dependency licence: '+label)
         licenses.append(('engine',found.relative_to(ENGINE).as_posix(),label+'.txt'))
+    licenses.append(('engine','external/shared-cores/recomp-persistence-core/third_party/zlib/LICENSE','zlib.txt'))
     for key,path,destination in licenses:
         payload['licenses/'+destination]={'root':key,'path':path}
     # Runtime notices come from their actual installed prefix, not an old ZIP.

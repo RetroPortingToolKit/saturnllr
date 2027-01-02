@@ -53,6 +53,10 @@ const SaturnDiscSource *saturn_cue_source(const SaturnCue *cue);
 bool saturn_cue_image_read(SaturnCue *cue, uint64_t address, uint8_t *bytes, size_t size);
 bool saturn_cue_image_write(SaturnCue *cue, uint64_t address, const uint8_t *bytes, size_t size);
 void saturn_cue_close(SaturnCue *cue);
+/* What tells two discs apart, without reading all of them: each track's place and up to 17 of its sectors. */
+bool saturn_disc_visit_samples(const SaturnDiscSource *disc, void (*visit)(void *user, const void *bytes, size_t size), void *user);
+/* The program that the disc starts: its system area and the first file, whole. */
+bool saturn_disc_visit_program(const SaturnDiscSource *disc, void (*visit)(void *user, const void *bytes, size_t size), void *user);
 
 #ifdef __cplusplus
 }

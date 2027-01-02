@@ -863,17 +863,12 @@ static int test_sound_state(void)
     CHECK(saturn_machine_sound_binding(machine, 0x1000) == &sound_entries[0]);
 #endif
 
-    const SaturnStateIdentity identity = {"board", "state", "test"};
-    FILE *file = tmpfile();
-    CHECK(file != NULL);
-    CHECK(saturn_machine_write_state_file(machine, state, &identity, file));
-    rewind(file);
-    const char *reason = NULL;
-    SaturnMachineState *from_file = saturn_machine_read_state_file(machine, &identity, file, &reason);
-    CHECK(from_file != NULL);
-    fclose(file);
-    CHECK(saturn_machine_load_state(machine, from_file));
-    saturn_machine_free_state(from_file);
+    CHECK(saturn_machine_mod_begin(machine));
+    CHECK(saturn_machine_mod_write(machine, 0x05a01000, beef_code, sizeof(beef_code)));
+    saturn_machine_mod_finish(machine, true);
+    size_t size;
+    const void *bytes = saturn_machine_state_bytes(state, &size);
+    CHECK(saturn_machine_restore_state(machine, bytes, size) == NULL);
     CHECK(saturn_machine_sound_word(machine, 0x1002, &word) && word == 0xcafe);
 #ifdef SATURNLLR_BLOCK_AUDIO
     CHECK(saturn_machine_sound_binding(machine, 0x1000) == &sound_entries[0]);
@@ -1332,14 +1327,12 @@ static int test_state_load_failure(void)
     CHECK(code != NULL && saturn_machine_sound_binding(machine, 0x1000) == &sound_entries[0]);
 #endif
 
-    /* Another machine's state is refused before anything changes. */
-    SaturnMachine *other = saturn_machine_create(bios, sizeof(bios), &catalog, NULL, 0);
-    CHECK(other != NULL);
-    SaturnMachineState *foreign = saturn_machine_save_state(other);
-    CHECK(foreign != NULL);
-    CHECK(!saturn_machine_load_state(machine, foreign));
-    saturn_machine_free_state(foreign);
-    saturn_machine_destroy(other);
+    /* Bytes that are not a state of this machine are refused before anything changes. */
+    size_t size;
+    const uint8_t *bytes = saturn_machine_state_bytes(state, &size);
+    CHECK(saturn_machine_restore_state(machine, bytes, size - 1) != NULL);
+    CHECK(saturn_machine_restore_state(machine, bytes + 1, size - 1) != NULL);
+    CHECK(!saturn_machine_load_state(machine, NULL));
 #ifdef SATURNLLR_BLOCK_AUDIO
     CHECK(saturn_machine_sound_code(machine) == code);
     CHECK(saturn_machine_sound_binding(machine, 0x1000) == &sound_entries[0]);
@@ -1353,17 +1346,6 @@ static int test_state_load_failure(void)
     CHECK(saturn_machine_sound_binding(machine, 0x1000) == &sound_entries[0]);
 #endif
 
-    /* A damaged state file is refused with a reason and the machine is not touched. */
-    const SaturnStateIdentity identity = {"board", "state", "test"};
-    FILE *file = tmpfile();
-    CHECK(file != NULL);
-    CHECK(saturn_machine_write_state_file(machine, state, &identity, file));
-    rewind(file);
-    CHECK(fputc(0, file) != EOF); /* Overwrite the magic's first byte. */
-    rewind(file);
-    const char *reason = NULL;
-    CHECK(saturn_machine_read_state_file(machine, &identity, file, &reason) == NULL && reason != NULL);
-    fclose(file);
     uint16_t word = 0;
 #ifdef SATURNLLR_BLOCK_AUDIO
     CHECK(saturn_machine_sound_code(machine) == code);

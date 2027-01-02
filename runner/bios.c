@@ -4,6 +4,7 @@
 
 #include "saturnllr/added_drawing.h"
 #include "saturnllr/machine.h"
+#include "saturnllr/state_slots.h"
 
 #ifdef SATURNLLR_DIRECT_DISC
 #define SATURNLLR_DISC_PROVIDER "direct"
@@ -534,6 +535,15 @@ static bool run_state_check(SaturnMachine *machine, FrameImage *image, uint64_t 
     return ok && !differ;
 }
 
+static bool report_slot(const SaturnStateSlots *slots, const char *done, bool ok, const SaturnMachine *machine)
+{
+    if (ok)
+        printf("state_slot %s frame=%" PRIu64 "\n", done, saturn_machine_frame_count(machine));
+    else
+        fprintf(stderr, "state_slot not %s: %s\n", done, saturn_state_slots_reason(slots));
+    return ok;
+}
+
 #ifdef SATURNLLR_DESKTOP
 typedef struct {
     FrameImage *image;
@@ -612,6 +622,7 @@ int SATURNLLR_RUNNER_ENTRY(int argc, char **argv)
               " [--dump-sound-ram <new-file>] [--dump-high-ram <new-file>] [--dump-low-ram <new-file>]"
               " [--dump-scu-dsp <new-file>] [--dump-vdp1-ram <new-file>] [--dump-vdp1-frames <new-file>]"
               " [--dump-vdp2 <new-vram-file> <new-cram-file>]"
+              " [--save-slot <frame> <folder>] [--load-slot <frame> <folder>] [--state-check <frame> <frames>]"
               " [--frame <new-png-file>] [--frame-times <new-csv-file>] [--frame-hash <new-csv-file>] [--perf <new-json>] [--native-misses <new-json>] [--perf-window <first:count>]"
               " [--execution-map <new-json>] [--code-window <base:size:new-prefix>]"
               " [--audio <new-wav-file>] [--video-status] [--sound-status]"
@@ -669,10 +680,10 @@ int SATURNLLR_RUNNER_ENTRY(int argc, char **argv)
 #endif
     uint64_t capture_period = 0, capture_first = 0;
     uint64_t state_check_at = 0, state_check_frames = 0, save_at = 0, share_every = 0;
-    uint64_t save_file_at = 0, load_file_at = 0;
-    const char *save_file_path = NULL, *load_file_path = NULL;
+    uint64_t save_slot_at = 0, load_slot_at = 0;
+    const char *state_folder = NULL;
     bool state_check_save = true;
-    bool state_check_ok = true;
+    bool state_check_ok = true, state_slot_ok = true;
     PadPulse pads[2][32];
     unsigned pad_count[2] = {0};
     bool fit_to_screen = false;
@@ -788,17 +799,18 @@ int SATURNLLR_RUNNER_ENTRY(int argc, char **argv)
         }
         else if (strcmp(argv[i], "--frame") == 0 && !frame_path && i + 1 < argc)
             frame_path = argv[++i];
-        else if ((strcmp(argv[i], "--save-state-file") == 0 || strcmp(argv[i], "--load-state-file") == 0) &&
-                 frame_mode && i + 2 < argc) {
-            const bool saving = strcmp(argv[i], "--save-state-file") == 0;
+        else if ((strcmp(argv[i], "--save-slot") == 0 || strcmp(argv[i], "--load-slot") == 0) && frame_mode && i + 2 < argc) {
+            const bool saving = strcmp(argv[i], "--save-slot") == 0;
+            const char *const folder = argv[i + 2];
             errno = 0;
-            const uint64_t at = strtoull(argv[++i], &end, 10);
-            if (!at || errno || *end) {
-                fputs("Provide a positive frame number for the state file\n", stderr);
+            const uint64_t at = strtoull(argv[i + 1], &end, 10);
+            if (!at || errno || *end || (state_folder && strcmp(state_folder, folder) != 0)) {
+                fputs("Provide a positive frame number and one folder for the saved state\n", stderr);
                 return 2;
             }
-            *(saving ? &save_file_at : &load_file_at) = at;
-            *(saving ? &save_file_path : &load_file_path) = argv[++i];
+            *(saving ? &save_slot_at : &load_slot_at) = at;
+            state_folder = folder;
+            i += 2;
         }
         else if ((strcmp(argv[i], "--save-at") == 0 || strcmp(argv[i], "--share-every") == 0) && frame_mode && i + 1 < argc) {
             uint64_t *target = strcmp(argv[i], "--save-at") == 0 ? &save_at : &share_every;
@@ -1553,30 +1565,20 @@ int SATURNLLR_RUNNER_ENTRY(int argc, char **argv)
             printf("save_at frame=%" PRIu64 " saved=%u\n", i + 1, saved != NULL);
             saturn_machine_free_state(saved);
         }
-        if ((save_file_at && i + 1 == save_file_at) || (load_file_at && i + 1 == load_file_at)) {
+        if (i + 1 == save_slot_at || i + 1 == load_slot_at) {
 #ifdef SATURNLLR_TITLE_BUILD_INFO
             const SaturnStateIdentity identity = {SATURN_TITLE_ENGINE_COMMIT, SATURN_TITLE_SOURCE_COMMIT, saturn_build_quality};
 #else
             const SaturnStateIdentity identity = {"unknown", "unknown", saturn_build_quality};
 #endif
-            const bool saving = save_file_at && i + 1 == save_file_at;
-            FILE *file = fopen(saving ? save_file_path : load_file_path, saving ? "wb" : "rb");
-            if (saving) {
-                SaturnMachineState *saved = file ? saturn_machine_save_state(machine) : NULL;
-                const bool written = saved && saturn_machine_write_state_file(machine, saved, &identity, file);
-                saturn_machine_free_state(saved);
-                printf("state_file saved=%u frame=%" PRIu64 "\n", written, saturn_machine_frame_count(machine));
-            } else {
-                const char *reason = "the file cannot be opened";
-                SaturnMachineState *loaded = file ? saturn_machine_read_state_file(machine, &identity, file, &reason) : NULL;
-                if (loaded && saturn_machine_load_state(machine, loaded))
-                    printf("state_file loaded frame=%" PRIu64 "\n", saturn_machine_frame_count(machine));
-                else
-                    printf("state_file refused: %s\n", loaded ? "the state could not be loaded" : reason);
-                saturn_machine_free_state(loaded);
-            }
-            if (file)
-                fclose(file);
+            /* The first slot of the folder. */
+            SaturnStateSlots *slots = saturn_state_slots_open(machine, state_folder, &identity);
+            if (slots && i + 1 == save_slot_at)
+                state_slot_ok &= report_slot(slots, "saved", saturn_state_slots_save(slots, 0) && saturn_state_slots_finish(slots), machine);
+            if (slots && i + 1 == load_slot_at)
+                state_slot_ok &= report_slot(slots, "loaded", saturn_state_slots_load(slots, 0), machine);
+            state_slot_ok &= slots != NULL;
+            saturn_state_slots_close(slots);
         }
         if (share_every && (i + 1) % share_every == 0) {
             const SaturnCpuStats master = saturn_machine_cpu_stats(machine, 0), slave = saturn_machine_cpu_stats(machine, 1);
@@ -1798,7 +1800,7 @@ review_finished:
                    (unsigned)irq, (unsigned)mask);
         }
     }
-    bool dumped = failed_frames == 0 && presentation_ok && miss_log_ok && state_check_ok;
+    bool dumped = failed_frames == 0 && presentation_ok && miss_log_ok && state_check_ok && state_slot_ok;
     for (unsigned c=0;c<code_image_count;++c) {
         if (!code_images[c].captured) {
             fprintf(stderr,"Declared code entry %08x was not reached\n",code_images[c].entry);

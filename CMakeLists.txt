@@ -13,10 +13,11 @@ add_subdirectory(external/shared-cores/recomp-mod-core EXCLUDE_FROM_ALL)
 # Reuse the canonical explicit-PC frontend without copying it into Saturn.
 # This is build-time code only; no Genesis runtime is linked into a title.
 add_subdirectory(external/release-tools/recompiler native-tools EXCLUDE_FROM_ALL)
-# Compile the selected, pinned host profiles without pulling in unused state,
-# compression or replay formats. Saturn retains those richer native contracts.
-add_library(saturn_shared_atomic STATIC external/shared-cores/recomp-persistence-core/src/atomic_file.c)
-target_include_directories(saturn_shared_atomic PUBLIC external/shared-cores/recomp-persistence-core/include)
+# The slot store writes the saved states, and the battery and the recordings use the same core's file writer. Its tests are its own.
+set(BUILD_TESTING OFF)
+add_subdirectory(external/shared-cores/recomp-persistence-core EXCLUDE_FROM_ALL)
+unset(BUILD_TESTING)
+# Compile the selected, pinned host profiles without pulling in unused formats.
 add_library(saturn_shared_input STATIC external/shared-cores/recomp-input-core/src/recomp_input.c)
 target_include_directories(saturn_shared_input PUBLIC external/shared-cores/recomp-input-core/include)
 add_library(saturn_shared_diagnostics STATIC external/shared-cores/recomp-diagnostics-core/src/diagnostics_server.c)
@@ -34,7 +35,7 @@ target_compile_features(saturn_shared_presentation INTERFACE cxx_std_17)
 set(RECOMP_AUDIO_BUILD_TESTS OFF CACHE BOOL "Shared audio core fixtures" FORCE)
 add_subdirectory(external/shared-cores/recomp-audio-core EXCLUDE_FROM_ALL)
 add_library(saturnllr_machine STATIC
-    engine/machine.c engine/perf.c engine/execution_map.c engine/code_images.c engine/code_writes.c engine/native_misses.c engine/cd_block.c engine/scsp.c engine/scsp_dsp.c engine/scsp_voice.c
+    engine/machine.c engine/save_state.c engine/disc_identity.c engine/perf.c engine/execution_map.c engine/code_images.c engine/code_writes.c engine/native_misses.c engine/cd_block.c engine/scsp.c engine/scsp_dsp.c engine/scsp_voice.c
     engine/scu.c engine/scu_dsp.c engine/smpc.c
     engine/vdp1.c engine/vdp2.c engine/vdp2_render.c)
 add_library(saturnllr::machine ALIAS saturnllr_machine)
@@ -52,6 +53,11 @@ add_library(saturnllr::disc ALIAS saturnllr_disc)
 target_compile_features(saturnllr_disc PUBLIC cxx_std_17)
 target_include_directories(saturnllr_disc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(saturnllr_disc PUBLIC recomp-image-core::cue)
+
+add_library(saturnllr_state_slots STATIC engine/state_slots.cpp)
+add_library(saturnllr::state_slots ALIAS saturnllr_state_slots)
+target_compile_features(saturnllr_state_slots PRIVATE cxx_std_17)
+target_link_libraries(saturnllr_state_slots PUBLIC saturnllr_machine PRIVATE recomp-persistence-core::core)
 
 option(SATURNLLR_SH2_INTERPRETER "Use the portable SH-2 interpreter for the firmware probe" OFF)
 # Missing translated code always runs on the portable, counted fallback.
@@ -125,6 +131,8 @@ set(SATURNLLR_SOUND_ADDITIONAL "" CACHE STRING "Additional private 68000 catalog
 set(SATURNLLR_DSP_PROGRAMS "" CACHE STRING "Private raw SCSP DSP programs to compile into the strict probe")
 set(SATURNLLR_SCU_DSP_PROGRAMS "" CACHE STRING "Private raw SCU DSP programs to compile into the strict probe")
 set(SATURNLLR_M68K_STEP_RECOMP "" CACHE FILEPATH "Path to the shared explicit-PC 68000 generator")
+# A machine with other providers does not go on from the same state.
+target_compile_definitions(saturnllr_state_slots PRIVATE SATURNLLR_STATE_PROVIDERS="${SATURNLLR_CPU} ${SATURNLLR_TIME} ${SATURNLLR_VIDEO} ${SATURNLLR_DISC} ${SATURNLLR_BOOT} ${SATURNLLR_AUDIO} ${SATURNLLR_SH2_INTERPRETER} ${SATURNLLR_FRT_WAIT_HLE} ${SATURNLLR_BOARD_DEADLINES}")
 if(SATURNLLR_SH2_INTERPRETER)
     target_compile_definitions(saturnllr_machine PRIVATE SATURNLLR_SH2_INTERPRETER)
     target_link_libraries(saturnllr_machine PRIVATE sh2-recomp-core::interpreter)
@@ -228,7 +236,7 @@ endfunction()
 if(SATURNLLR_SH2_INTERPRETER OR SATURNLLR_BIOS)
     add_executable(saturn-bios engine/mods.cpp runner/bios.c runner/battery.c runner/pad_replay.c runner/replay_session.c runner/perf_report.c
                    runner/host_sampler.c)
-    target_link_libraries(saturn-bios PRIVATE saturnllr::machine saturnllr::disc saturn_shared_atomic saturn_shared_presentation)
+    target_link_libraries(saturn-bios PRIVATE saturnllr::machine saturnllr::state_slots saturnllr::disc recomp-persistence-core::core saturn_shared_presentation)
     set_property(SOURCE runner/bios.c APPEND PROPERTY COMPILE_DEFINITIONS
                  SATURNLLR_BUILD_PROFILE_NAME="${SATURNLLR_BUILD_PROFILE}")
     if(SATURNLLR_AUDIO STREQUAL "block")
@@ -446,7 +454,7 @@ if(BUILD_TESTING)
     add_test(NAME saturn_motion_pace COMMAND saturn-motion-pace-test)
     add_executable(saturn-battery-test tests/battery.c runner/battery.c)
     target_include_directories(saturn-battery-test PRIVATE include runner)
-    target_link_libraries(saturn-battery-test PRIVATE saturn_shared_atomic saturnllr::machine) # For its headers.
+    target_link_libraries(saturn-battery-test PRIVATE recomp-persistence-core::core saturnllr::machine) # For its headers.
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures/battery")
     add_test(NAME saturn_battery COMMAND saturn-battery-test)
     set_tests_properties(saturn_battery PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures/battery" TIMEOUT 0)
@@ -522,6 +530,23 @@ if(BUILD_TESTING)
     target_include_directories(saturn-smpc-function-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/engine"
                                $<TARGET_PROPERTY:saturnllr_machine,INTERFACE_INCLUDE_DIRECTORIES>)
     add_test(NAME saturn_smpc_function COMMAND saturn-smpc-function-test)
+    add_executable(saturn-save-state-test tests/save_state.c) # Includes engine/machine.c.
+    target_compile_definitions(saturn-save-state-test PRIVATE $<TARGET_PROPERTY:saturnllr_machine,COMPILE_DEFINITIONS>)
+    target_include_directories(saturn-save-state-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/engine")
+    target_link_libraries(saturn-save-state-test PRIVATE saturnllr::state_slots saturnllr::machine sh2-recomp-core::interpreter)
+    if(NOT WIN32)
+        target_link_libraries(saturn-save-state-test PRIVATE m)
+    endif()
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures/save-state")
+    add_test(NAME saturn_save_state COMMAND saturn-save-state-test)
+    set_tests_properties(saturn_save_state PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures/save-state" TIMEOUT 0)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME saturn_save_state_fields COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_save_state.py")
+    else()
+        add_test(NAME saturn_save_state_fields COMMAND "${CMAKE_COMMAND}" -E echo "Skipped: Python is not installed")
+        set_tests_properties(saturn_save_state_fields PROPERTIES SKIP_REGULAR_EXPRESSION "Skipped: ")
+    endif()
     add_subdirectory(external/sh2-recomp-core/tests sh2-tests)
     add_subdirectory(external/m68k-recomp-core/tests/step m68k-step-tests)
 endif()

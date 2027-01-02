@@ -387,6 +387,40 @@ static int high_resolution_windows(void)
     return 0;
 }
 
+/* Chapter 8.2: each combination of the logic, the sprite window, its area and window 0, with the sprite window on and off in the
+   sprite control. Off, it has no inside. On, the renderer does not know it yet. */
+static int window_logic(void)
+{
+    enum { LEFT = 40, RIGHT = 99, W0 = 0x02, W0_OUTSIDE = 0x01, SPRITE = 0x20, SPRITE_OUTSIDE = 0x10, AND = 0x80, SPRITE_WINDOW_ON = 0x12 };
+    static const unsigned window_0[] = {0, W0, W0 | W0_OUTSIDE};
+    unsigned width, height;
+    CHECK(high_scene(0x8000));
+    CHECK(set(0x0c0, LEFT * 2) && set(0x0c4, RIGHT * 2) && set(0x0c6, 0x1ff));
+    for (unsigned on = 0; on < 2; ++on)
+        for (unsigned logic = 0; logic <= AND; logic += AND)
+            for (unsigned sprite = 0; sprite <= (SPRITE | SPRITE_OUTSIDE); sprite += SPRITE_OUTSIDE)
+                for (unsigned i = 0; i < 3; ++i) {
+                    CHECK(set(0x0e0, on ? SPRITE_WINDOW_ON : 0) && set(0x0d0, (uint16_t)(logic | sprite | window_0[i])));
+                    if (on && (sprite & SPRITE)) {
+                        CHECK(accepted() == 0);
+                        continue;
+                    }
+                    CHECK(accepted() == 1 && saturn_vdp2_render(&video, sprites, rgb, sizeof(rgb), &width, &height) && width == 320);
+                    for (unsigned x = 0; x < 320; ++x) {
+                        bool marks[2];
+                        unsigned count = 0;
+                        if (window_0[i])
+                            marks[count++] = (x >= LEFT && x <= RIGHT) != ((window_0[i] & W0_OUTSIDE) != 0);
+                        if (sprite & SPRITE)
+                            marks[count++] = (sprite & SPRITE_OUTSIDE) != 0;
+                        const bool hidden = !count ? logic != 0 : count == 1 ? marks[0] :
+                                            logic ? marks[0] && marks[1] : marks[0] || marks[1];
+                        CHECK(shown(320, x, 4) == (hidden ? rgb555(BACK_COLOR) : pen_color(bitmap_pen(x + 3, 4))));
+                    }
+                }
+    return 0;
+}
+
 /* Table 12.1: with color RAM mode 1 or 2, the second image must have an RGB format. */
 static int high_resolution_color_calculation(void)
 {
@@ -1077,7 +1111,7 @@ static int parts_move_out(void)
 int main(void)
 {
     return vertical_cell_scroll() || tallest_map() || contiguous_bitmap() || layers_beside_the_picture() || high_resolution_dots() ||
-           high_resolution_windows() || high_resolution_color_calculation() || color_calculation_ratio() ||
+           high_resolution_windows() || window_logic() || high_resolution_color_calculation() || color_calculation_ratio() ||
            sprite_calculation_condition() || sprite_shadows() || color_offset_after_calculation() ||
            high_resolution_rotation() || coefficients_in_color_memory() || high_resolution_limits() ||
            nights_title() || special_functions() || nights_dream_data() || windows_in_margins() || exact_line_windows() ||

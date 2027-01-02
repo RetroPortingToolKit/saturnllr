@@ -757,7 +757,7 @@ static bool prepare_scene(const SaturnVdp2 *video, Vdp2Scene *scene)
         if ((window & window_enables & ~0x0au) || !prepare_layer(video, i, &scene->layers[i]) ||
             !cell_scroll_columns_known(video, i, &scene->layers[i]))
             return false;
-        scene->layers[i].window = window & 0x8f;
+        scene->layers[i].window = window;
         /* With the special priority bit, a layer at priority 0 or 1 can still show priority-1 characters. */
         if (scene->layers[i].priority || scene->layers[i].special_priority)
             scene->active[scene->count++] = i;
@@ -806,8 +806,11 @@ static void window_line(const SaturnVdp2 *video, Vdp2Scene *scene, unsigned y)
 static bool window_hides(const Vdp2Scene *scene, unsigned window, int x, unsigned y)
 {
     /* Each enabled window marks its inside (area bit 0) or its outside (area bit 1) as transparent;
-     * the marks combine by OR, or by AND when the logic bit (7) is set. */
-    bool any = false, all = true;
+     * the marks combine by OR, or by AND when the logic bit (7) is set. With no window enabled AND marks the
+     * whole screen (manual, chapter 8.2). Only a sprite window that the sprite control leaves off gets here:
+     * it is enabled and no dot is inside it. Sonic R shows its ground like this, with AND. */
+    const bool sprite = (window & 0x20) != 0, outside = (window & 0x10) != 0;
+    bool any = sprite && outside, all = !sprite || outside;
     for (unsigned w = 0; w < 2; ++w) {
         if (!(window & (2u << (2 * w))))
             continue;

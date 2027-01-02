@@ -323,7 +323,9 @@ float2 row_edges(uint y, uint w)
 
 bool window_hides(SaturnVdp2GpuRegisters regs, uint window, float x, uint y, float between)
 {
-    bool any = false, all = true;
+    /* No dot is inside a sprite window that the sprite control leaves off. */
+    const bool sprite = (window & 0x20) != 0, outside = (window & 0x10) != 0;
+    bool any = sprite && outside, all = !sprite || outside;
     for (uint w = 0; w < 2; ++w) {
         if (!(window & (2u << (2 * w))))
             continue;

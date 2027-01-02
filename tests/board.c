@@ -1179,6 +1179,24 @@ static int test_scu_other_level_does_not_wait(void)
     return 0;
 }
 
+static int test_vdp1_clock_change(void)
+{
+    /* The erase area set before a clock change still clears the buffers after it (Street Fighter Alpha 2 sets it once and never again). */
+    static SaturnVdp1 video;
+    uint32_t value;
+    saturn_vdp1_power_on(&video);
+    CHECK(saturn_vdp1_write(&video, 0x05d00002, 2, 3, 0));
+    CHECK(saturn_vdp1_write(&video, 0x05d00006, 2, 0x8421, 0));
+    CHECK(saturn_vdp1_write(&video, 0x05d00008, 4, 0x000058f0, 0)); /* x 0 to 351, y 0 to 239. */
+    saturn_vdp1_clock_reset(&video);
+    CHECK(!video.frame_control && !video.drawing);
+    for (unsigned field = 1; field <= 2; ++field) /* An automatic erase and change each field: both buffers. */
+        CHECK(saturn_vdp1_advance(&video, field * 10000, true) == SATURN_VDP1_IDLE);
+    CHECK(saturn_vdp1_read(&video, 0x05c80000 + (239 * 512 + 351) * 2, 2, &value) && value == 0x8421);
+    CHECK(saturn_vdp1_read(&video, 0x05c80000 + (239 * 512 + 352) * 2, 2, &value) && !value);
+    return 0;
+}
+
 int main(void)
 {
     SaturnScu scu;
@@ -1722,5 +1740,6 @@ int main(void)
     CHECK(test_scu_dma_holds_bus() == 0);
     CHECK(test_scu_copies_in_a_row() == 0);
     CHECK(test_scu_other_level_does_not_wait() == 0);
+    CHECK(test_vdp1_clock_change() == 0);
     return 0;
 }

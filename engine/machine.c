@@ -1079,7 +1079,7 @@ void saturn_machine_set_sh2_miss_sink(SaturnMachine *machine, SaturnSh2MissSink 
 }
 #endif
 
-static void reset_sprite_video(SaturnMachine *machine)
+static void reset_sprite_video(SaturnMachine *machine, void (*reset)(SaturnVdp1 *))
 {
     SaturnVdp1 *video = &machine->vdp1;
     SaturnProfiler *profile = video->profile;
@@ -1087,7 +1087,7 @@ static void reset_sprite_video(SaturnMachine *machine)
 #ifdef SATURNLLR_GPU_VIDEO
     const SaturnGpuVideoOps *gpu = video->gpu;
     void *user = video->gpu_user;
-    saturn_vdp1_power_on(video);
+    reset(video);
     video->gpu = gpu;
     video->gpu_user = user;
     if (gpu)
@@ -1095,7 +1095,7 @@ static void reset_sprite_video(SaturnMachine *machine)
 #else
     uint8_t *wide_frames = video->wide_frames;
     const bool wide_timing = video->wide_timing;
-    saturn_vdp1_power_on(video);
+    reset(video);
     video->wide_frames = wide_frames;
     video->wide_timing = wide_timing;
     if (wide_frames)
@@ -1434,7 +1434,7 @@ Sh2StepResult saturn_machine_power_on(SaturnMachine *machine)
     saturn_smpc_power_on(&machine->smpc);
     machine->smpc.pad_poll = machine->pad_poll;
     machine->smpc.pad_user = machine->pad_user;
-    reset_sprite_video(machine);
+    reset_sprite_video(machine, saturn_vdp1_power_on);
     machine->vdp1.profile = machine->profile;
     saturn_vdp2_power_on(&machine->vdp2);
     machine->vdp2.profile = machine->profile;
@@ -1812,7 +1812,7 @@ static Sh2StepResult advance_board(SaturnMachine *machine, uint64_t clocks, Sh2S
         if (sound_result != M68K_STEP_OK)
             return sound_result == M68K_STEP_MISS ? SH2_STEP_NATIVE_MISS : SH2_STEP_UNSUPPORTED;
         saturn_scsp_clock_reset(&machine->sound, hz);
-        reset_sprite_video(machine);
+        reset_sprite_video(machine, saturn_vdp1_clock_reset);
         saturn_vdp2_clock_reset(&machine->vdp2, clocks, wide);
         machine->vdp2.profile = profile;
         const SaturnScuDspStats dsp_stats = saturn_machine_scu_dsp_stats(machine);

@@ -67,6 +67,10 @@ bool saturn_function_images_restart(SaturnFunctionImages *images, const Sh2Funct
 Sh2Function saturn_function_images_bind(SaturnFunctionImages *images, uint32_t pc,
                                          const uint8_t *rom, const uint8_t *low_ram, const uint8_t *high_ram,
                                          size_t *module, bool *mismatch);
+/* The same for an address where code of a module may have stopped, and no call or jump arrives. */
+Sh2Function saturn_function_images_resume(SaturnFunctionImages *images, uint32_t pc,
+                                           const uint8_t *rom, const uint8_t *low_ram, const uint8_t *high_ram,
+                                           size_t *module, bool *mismatch);
 
 static inline bool saturn_function_code_word(const SaturnFunctionImages *images, unsigned bank, uint32_t offset)
 {

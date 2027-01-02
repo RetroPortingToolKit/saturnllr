@@ -8,7 +8,7 @@
    Registers carry every address. A patch stores r0 at r2, in B usually over the
    MOV #1,r10 that B executes next, which makes a stale instruction visible in r10. */
 enum {
-    CODE_A = 0x06010000, CODE_B = 0x06012000, OVERLAY = 0x06014000, CODE_L = 0x06016000, CODE_M = 0x0601a000,
+    CODE_A = 0x06010000, CODE_B = 0x06012000, OVERLAY = 0x06014000, CODE_L = 0x06016000, CODE_M = 0x0601a000, CODE_R = 0x0601c000,
 
     A_PATCH = CODE_A, A_PATCH_UNDO = CODE_A + 0x04, A_CALLS = CODE_A + 0x0a, A_CALLS_UNDO = CODE_A + 0x1e,
     A_PING = CODE_A + 0x32, A_RELEASE = CODE_A + 0x3e, A_WAIT = CODE_A + 0x4c, A_JUMP = CODE_A + 0x5a,
@@ -31,7 +31,9 @@ enum {
     L_ENTRY = CODE_L, L_SELF = CODE_L + 0x0a, L_BYTE = CODE_L + 0x12, L_WAIT = CODE_L + 0x20, L_DMA = CODE_L + 0x2e,
     L_DMAC = CODE_L + 0x40, L_CALL = CODE_L + 0x56, L_SLOT = CODE_L + 0x64,
     L_SELF_NEXT = L_SELF + 2, L_BYTE_NEXT = L_BYTE + 4, L_WAIT_NEXT = L_WAIT + 8, L_DMA_NEXT = L_DMA + 12,
-    L_DMAC_NEXT = L_DMAC + 16, L_CALL_NEXT = L_CALL + 6, L_SLOT_NEXT = L_SLOT + 2
+    L_DMAC_NEXT = L_DMAC + 16, L_CALL_NEXT = L_CALL + 6, L_SLOT_NEXT = L_SLOT + 2,
+
+    R_NEXT = CODE_R + 0x06, R_WAIT = CODE_R + 0x28, R_OTHER = CODE_R + 0x2e, R_HANDLER = CODE_R + 0x38
 };
 
 static const uint16_t code_a[] = {
@@ -150,6 +152,20 @@ static const uint32_t entries_m[] = {CODE_M};
 /* Its loops, what its branch goes to, where its calls return to, and what it calls. */
 static const uint32_t entries_n[] = {CODE_M, CODE_M + 0x02, CODE_M + 0x0c, CODE_M + 0x10, CODE_M + 0x1e, CODE_M + 0x26, CODE_M + 0x36,
                                      CODE_M + 0x3c, CODE_M + 0x42};
+
+/* A handler that goes on elsewhere than where it interrupted, as a thread switch does, and throws away two native frames. */
+static const uint16_t code_r[] = {
+    0x4f22, 0xb004, 0x0009, 0xe901,                 // sts.l pr,@-r15; bsr work; nop; mov #1,r9
+    0x4f26, 0x000b, 0x0009,                         //   lds.l @r15+,pr; rts; nop
+    0x4a2e, 0x4b0e, 0x6083, 0x70b1, 0x70b1, 0x2091, // work: as B's dmac_irq
+    0xe043, 0x1808,
+    0x1810, 0x1821, 0x1832, 0x1853, 0x2672,
+    0x6142, 0x2118, 0x89fc,                         // wait: until r4 is set, which nobody does
+    0x4310, 0x8bfd,                                 // other: dt r3; bf other
+    0xea01, 0x000b, 0x0009,                         //   mov #1,r10; rts; nop
+    0x18d3, 0x2fc2, 0x002b, 0x0009                  // handler: mov.l r13 to CHCR0; mov.l r12,@r15; rte; nop
+};
+static const uint32_t entries_r[] = {CODE_R, R_HANDLER};
 
 static const uint32_t entries_l[] = {L_ENTRY, L_SELF, L_BYTE, L_WAIT, L_DMA, L_DMAC, L_CALL, L_SLOT};
 

@@ -341,7 +341,7 @@ static int fallback_accounting(void)
     return 0;
 }
 
-extern const Sh2FunctionCode fallback_a_image, fallback_b_image, fallback_x_image, fallback_y_image, fallback_l_image, fallback_m_image, fallback_n_image;
+extern const Sh2FunctionCode fallback_a_image, fallback_b_image, fallback_x_image, fallback_y_image, fallback_l_image, fallback_m_image, fallback_n_image, fallback_q_image, fallback_r_image;
 static const Sh2FunctionCode *const images[] = {&fallback_a_image, &fallback_b_image};
 enum { A, B };
 enum {
@@ -390,6 +390,8 @@ static bool boot(SaturnMachine *machine, const Arguments *master, const Argument
         ok &= poke(machine, CODE_L + 2 * i, code_l[i], 2);
     for (unsigned i = 0; i < sizeof(code_m) / sizeof(*code_m); ++i)
         ok &= poke(machine, CODE_M + 2 * i, code_m[i], 2);
+    for (unsigned i = 0; i < sizeof(code_r) / sizeof(*code_r); ++i)
+        ok &= poke(machine, CODE_R + 2 * i, code_r[i], 2);
     ok &= poke(machine, B_OUT_TARGET, 0x000b0009, 4); // rts; nop
     ok &= poke(machine, VECTORS + 4 * 0x43, A_HANDLER, 4);
     ok &= poke(machine, DMA_WORD, (uint32_t)MOV_2 << 16 | 0x000b, 4);     // B_DMA_NEXT, patched
@@ -1193,6 +1195,31 @@ static int overlays(void)
     return 0;
 }
 
+/* A handler goes on in another thread's loop, and that thread's caller has no native frame either. With resume points both stay native,
+   at the clocks they have in the interpreter. */
+static int thread_switch(void)
+{
+    static const Sh2FunctionCode *const without[] = {&fallback_q_image}, *const with[] = {&fallback_r_image};
+    uint64_t clocks = 0, interpreted = 0;
+    for (unsigned run = 0; run < 2; ++run) {
+        SaturnMachine *machine = create_with(run ? with : without, 1);
+        CHECK(machine);
+        CHECK(boot(machine, &(Arguments){.r = {0, DMA_WORD, FLAG_2, 1, FLAG_1, 0x605, 0xffffffb0, 1, 0xffffff80, 0x0f00, VECTORS, 0x70,
+                                               R_OTHER}, .entry = CODE_R}, NULL));
+        CHECK(saturn_machine_mod_begin(machine) && poke(machine, VECTORS + 4 * 0x43, R_HANDLER, 4));
+        saturn_machine_mod_finish(machine, true);
+        const Sh2State *master = saturn_machine_cpu_state(machine, SATURN_MASTER);
+        CHECK(settle(machine) && master->r[9] == 1 && master->r[10] == 1 && master->r[3] == 0 && master->r[15] == STACK);
+        const SaturnCpuStats stats = saturn_machine_cpu_stats(machine, SATURN_MASTER);
+        CHECK(stats.interrupts == 1 && accounted(&stats));
+        CHECK(stats.fallback_episodes == 2 && (!run || (stats.interpreted_steps == interpreted - 9 && stats.elapsed_clocks == clocks)));
+        interpreted = stats.interpreted_steps;
+        clocks = stats.elapsed_clocks;
+        saturn_machine_destroy(machine);
+    }
+    return 0;
+}
+
 /* The two SH-2s take turns at the same clocks, whether their program is interpreted, compiled, or compiled with an entry at every turn. */
 static int same_turns(void)
 {
@@ -1233,7 +1260,7 @@ static int same_turns(void)
 
 int main(void)
 {
-    return same_turns() || module_writes() || module_proofs() || module_overlap() || store_record() || overlays() || live_words() || arrival_table() || arrivals() || fallback_accounting() || write_outside() || write_beneath() ||
+    return same_turns() || thread_switch() || module_writes() || module_proofs() || module_overlap() || store_record() || overlays() || live_words() || arrival_table() || arrivals() || fallback_accounting() || write_outside() || write_beneath() ||
            write_across_cpus() || write_by_transfer() || write_before_interrupt() ||
            write_after_handoff() || native_mirrors();
 }

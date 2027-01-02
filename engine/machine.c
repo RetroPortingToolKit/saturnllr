@@ -2079,6 +2079,16 @@ static bool bound_function_pc(SaturnCpu *cpu, uint32_t pc, bool *mismatch)
                                        machine->low_ram, machine->high_ram, &module, mismatch) != NULL;
 }
 
+/* Compiled code can go on here although its host frames are gone: a saved state was loaded, or an interrupt went back to another thread. */
+static bool resumable_function_pc(SaturnCpu *cpu, uint32_t pc)
+{
+    SaturnMachine *machine = cpu->machine;
+    size_t module;
+    bool mismatch;
+    return saturn_function_images_resume(&machine->functions, pc, machine->bios,
+                                         machine->low_ram, machine->high_ram, &module, &mismatch) != NULL;
+}
+
 static bool module_current(SaturnCpu *cpu, size_t module)
 {
     SaturnMachine *machine = cpu->machine;
@@ -2456,6 +2466,16 @@ static Sh2Function resolve_function(void *user, uint32_t pc)
     return cpu->resolved ? enter_function_module : NULL;
 }
 
+/* After resolve_function found no entry where a return or an interrupted thread goes on. */
+static Sh2Function resume_function(SaturnCpu *cpu, uint32_t pc)
+{
+    SaturnMachine *machine = cpu->machine;
+    bool mismatch;
+    cpu->resolved = saturn_function_images_resume(&machine->functions, pc, machine->bios,
+                                                  machine->low_ram, machine->high_ram, &cpu->resolved_module, &mismatch);
+    return cpu->resolved ? enter_function_module : NULL;
+}
+
 static void retire_function_loader(void *user, const Sh2FunctionCode *image, uint32_t source, uint32_t destination)
 {
     SaturnCpu *cpu = user;
@@ -2662,7 +2682,9 @@ static void run_function_cpu(void *user)
     bool returned = false, called = false;
     SaturnMissedEntry arrival = SATURN_ENTRY_START;
     for (;;) {
-        const Sh2Function entry = resolve_function(cpu, function->pc);
+        Sh2Function entry = resolve_function(cpu, function->pc);
+        if (!entry && !called)
+            entry = resume_function(cpu, function->pc);
         if (!entry) {
             /* A jump or call to missing code is unbound at its source, so an
                outer frame that returned here is returning to its caller. */
@@ -2746,7 +2768,9 @@ static bool arrive_interpreted(SaturnMachine *machine, unsigned index, uint32_t 
     }
     cpu->parked = !cpu->function.fuel && (is_stop(entry, source, pc) || overdue(cpu));
     bool mismatch;
-    if (bound_function_pc(cpu, pc, &mismatch)) {
+    /* What a call or a jump arrives at needs an entry of its own, and is reported without one. */
+    if (bound_function_pc(cpu, pc, &mismatch) ||
+        (entry != SATURN_ENTRY_CALL && entry != SATURN_ENTRY_JUMP && resumable_function_pc(cpu, pc))) {
         clear_function_execution(cpu);
         cpu->interrupted = false;
         return true;

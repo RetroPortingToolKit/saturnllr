@@ -443,9 +443,8 @@ bool saturn_function_images_current(SaturnFunctionImages *images, size_t module,
     return module == SATURN_NO_FUNCTION_MODULE || bind_module(images, module, rom, low_ram, high_ram);
 }
 
-Sh2Function saturn_function_images_bind(SaturnFunctionImages *images, uint32_t pc,
-                                         const uint8_t *rom, const uint8_t *low_ram, const uint8_t *high_ram,
-                                         size_t *module, bool *mismatch)
+static Sh2Function bind_with(Sh2Function (*lookup)(const Sh2FunctionCode *code, uint32_t pc), SaturnFunctionImages *images, uint32_t pc,
+                             const uint8_t *rom, const uint8_t *low_ram, const uint8_t *high_ram, size_t *module, bool *mismatch)
 {
     *module = SATURN_NO_FUNCTION_MODULE;
     *mismatch = false;
@@ -453,7 +452,7 @@ Sh2Function saturn_function_images_bind(SaturnFunctionImages *images, uint32_t p
        compare the others with memory only when no bound one starts here. */
     for (unsigned unbound = 0; unbound < 2; ++unbound) {
         for (size_t i = 0; i < images->count; ++i) {
-            const Sh2Function target = sh2_function_lookup(images->code[i], pc);
+            const Sh2Function target = lookup(images->code[i], pc);
             if (!target || images->binding[i] != (unbound ? UNBOUND : IMMUTABLE))
                 continue;
             if (!bind_module(images, i, rom, low_ram, high_ram)) {
@@ -466,4 +465,18 @@ Sh2Function saturn_function_images_bind(SaturnFunctionImages *images, uint32_t p
         }
     }
     return NULL;
+}
+
+Sh2Function saturn_function_images_bind(SaturnFunctionImages *images, uint32_t pc,
+                                         const uint8_t *rom, const uint8_t *low_ram, const uint8_t *high_ram,
+                                         size_t *module, bool *mismatch)
+{
+    return bind_with(sh2_function_lookup, images, pc, rom, low_ram, high_ram, module, mismatch);
+}
+
+Sh2Function saturn_function_images_resume(SaturnFunctionImages *images, uint32_t pc,
+                                           const uint8_t *rom, const uint8_t *low_ram, const uint8_t *high_ram,
+                                           size_t *module, bool *mismatch)
+{
+    return bind_with(sh2_function_resume_lookup, images, pc, rom, low_ram, high_ram, module, mismatch);
 }

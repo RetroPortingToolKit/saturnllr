@@ -85,7 +85,8 @@ const char *saturn_boot_direct(const SaturnDiscSource *disc, const uint8_t *bios
     if (!memchr(ip + 0x40, SATURN_SMPC_NORTH_AMERICA_AREA, 10))
         return "disc region does not match the North American console";
     const uint32_t ip_size = saturn_read_be(ip + 0xe0, 4);
-    if (ip_size < 0x1000 || ip_size > 0x8000 || (ip_size & 3) ||
+    /* PowerSlave and Quake declare 0xe2c bytes: the ID, the security code, one area code, then twelve bytes that jump to the first file. */
+    if (ip_size < SYSTEM_ID_BYTES + SECURITY_BYTES + AREA_BYTES || ip_size > 0x8000 || (ip_size & 3) ||
         !copy_data(disc, fad + 1, ip + DATA_BYTES, ip_size - DATA_BYTES))
         return "invalid or unreadable Saturn Initial Program";
     if (fingerprint(ip + SYSTEM_ID_BYTES, SECURITY_BYTES) != UINT64_C(0xe056f7985d43eb3c))
